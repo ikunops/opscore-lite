@@ -42,6 +42,8 @@
 }
 .data-table td { max-width: 0; }
 ```
+- **前置条件**: Go 1.24+ 和 Node.js 18+
+- 前端改动只需 `make web`(无需重编 Go)
 
 #### 2. 网络/防火墙表格列宽 (`.net-table`)
 ```css
@@ -51,6 +53,8 @@
 .net-table th:nth-child(4) { width: 25%; }  /* 真实进程/PID */
 .net-table th:nth-child(5) { width: 15%; }  /* 端口提示 */
 ```
+- **前置条件**: Docker 20.10+ 和 Docker Compose 2.0+
+- 适合不想装 Go/Node.js 的服务器
 
 #### 3. 服务发现表格列宽微调
 ```css

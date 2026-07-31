@@ -1,3 +1,5 @@
+// ── 服务发现模块: 服务列表 + 启停/重启 + 日志弹窗 ──
+
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getJSON, postJSON } from '../api/client'
 import Card from '../components/Card'
@@ -37,10 +39,10 @@ interface LogResponse {
 
 export default function ServicesModule() {
   const [data, setData] = useState<{ os: string; managed: boolean; services: ServiceInfo[]; note?: string } | null>(null)
-  const [busy, setBusy] = useState<string | null>(null)
+  const [busy, setBusy] = useState<string | null>(null)    // 正在操作的服务ID
   const [msg, setMsg] = useState<string>('')
-  const [logTarget, setLogTarget] = useState<ServiceInfo | null>(null)
-  const [search, setSearch] = useState('')
+  const [logTarget, setLogTarget] = useState<ServiceInfo | null>(null)  // 日志弹窗目标服务
+  const [search, setSearch] = useState('')        // 搜索关键词
   const [statusFilter, setStatusFilter] = useState<'all' | 'running' | 'exited' | 'failed'>('all')
   const [sortKey, setSortKey] = useState<'cpu' | 'mem' | null>(null)
   const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc')
@@ -63,6 +65,25 @@ export default function ServicesModule() {
     setTimeout(() => setCopied(false), 2000)
   }
 
+  // 复制命令到剪贴板(兜底方案)
+  const copyCmd = async (cmd: string) => {
+    try {
+      await navigator.clipboard.writeText(cmd)
+    } catch {
+      const ta = document.createElement('textarea')
+      ta.value = cmd
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      document.execCommand('copy')
+      document.body.removeChild(ta)
+    }
+    setCopied(true)
+    setTimeout(() => setCopied(false), 2000)
+  }
+
+  // 切换排序: 点击同一列头 → 切换升降序; 点击其他列 → 降序; 第三次 → 取消排序
   const toggleSort = (key: 'cpu' | 'mem') => {
     if (sortKey !== key) {
       setSortKey(key)
@@ -80,6 +101,7 @@ export default function ServicesModule() {
     return sortDir === 'desc' ? ' ▼' : ' ▲'
   }
 
+  // 筛选 + 排序后的可见列表
   const visible = useMemo(() => {
     if (!data) return []
     const q = search.trim().toLowerCase()
@@ -95,7 +117,7 @@ export default function ServicesModule() {
         default: return true
       }
     })
-    // 点击 CPU/内存 列头时按数值排序;否则按名称稳定排序(避免轮询时行跳动)
+    // 点击 CPU/内存列头 → 按数值排序; 否则按名称稳定排序(避免轮询时行跳动)
     if (sortKey) {
       const dir = sortDir === 'desc' ? -1 : 1
       list.sort((a, b) => {
@@ -109,6 +131,7 @@ export default function ServicesModule() {
     return list
   }, [data, search, statusFilter, sortKey, sortDir])
 
+  // 每 5 秒轮询服务列表
   const load = useCallback(() => {
     getJSON('/api/core/services').then(setData).catch(() => setMsg('加载失败'))
   }, [])
@@ -155,7 +178,7 @@ export default function ServicesModule() {
 
       <Card title="运行中的服务 / 进程" subtitle="启停 / 重启 · 位置 / 日志">
         <div className="table-wrap">
-          <table className="data-table">
+          <table className="data-table svc-table">
             <thead>
               <tr>
                 <th>名称</th>
@@ -227,6 +250,8 @@ export default function ServicesModule() {
   )
 }
 
+// ── 日志弹窗组件: 支持 journalctl / 文件日志, 过滤 + 自动刷新 ──
+
 function LogModal({ service, onClose }: { service: ServiceInfo; onClose: () => void }) {
   const [logLines, setLogLines] = useState<LogLine[]>([])
   const [warnings, setWarnings] = useState<string[]>([])
@@ -238,6 +263,7 @@ function LogModal({ service, onClose }: { service: ServiceInfo; onClose: () => v
   const refreshTimer = useRef<number | null>(null)
   const logBodyRef = useRef<HTMLDivElement | null>(null)
   const followBottom = useRef(true)
+  const MAX_LOG_LINES = 800
 
   const hasJournal = service.logSource === 'journalctl' || service.logSource === 'both'
   const hasFile = (service.logPaths && service.logPaths.length > 0) || service.logSource === 'file'

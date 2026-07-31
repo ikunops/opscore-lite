@@ -27,7 +27,7 @@ services:
     pid: host
     environment:
       # 仅本机监听,交给宿主机 nginx 反代;直连改成 ":8088"
-      - OPCORE_ADDR=127.0.0.1:8088
+      - OPCORE_ADDR=:8088
     volumes:
       # systemd 单元信息(服务列表/启停)。pid:host 已共享 /proc,这里补 systemd 套接字
       - /run/systemd/system:/run/systemd/system:ro
@@ -37,6 +37,11 @@ services:
       # 日志与配置(只读),便于某些采集
       - /var/log:/var/log:ro
       - /etc:/etc:ro
+      # 插件状态持久化
+      - opscore-data:/app/data
     restart: unless-stopped
     # 说明:dist/opscore 是提交在仓库里的 Linux 静态二进制,可直接复用;
     # 走多阶段构建会自动从源码重编,二者等价。
+
+volumes:
+  opscore-data:
