@@ -2,6 +2,8 @@ package cicd
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"path/filepath"
 	"testing"
 	"time"
@@ -57,6 +59,20 @@ func TestApprovalGate_Approve(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Trigger: %v", err)
 	}
+	// 本用例刻意停在审批等待; Windows 上未结束的 run 会占着日志文件句柄阻塞 TempDir 清理,
+	// 故结束时取消 run 并等它落地, 再停引擎(Stop 在 newTestEngine 的 t.Cleanup 里也会调, 幂等)
+	t.Cleanup(func() {
+		_ = e.Cancel(run.ID)
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if r, _ := e.GetRun(run.ID); r.Status == StatusCanceled {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		e.Stop()
+		time.Sleep(100 * time.Millisecond)
+	})
 	// 等第二阶段进入等待审批
 	waitCond(t, "阶段2进入 waiting", func() bool {
 		r, ok := e.GetRun(run.ID)
@@ -141,4 +157,59 @@ func TestApprovalGate_NoApprovalPending(t *testing.T) {
 	if err := e.Approve(run.ID, true); err == nil {
 		t.Error("无等待审批时 Approve 应报错")
 	}
+}
+
+// TestStageRunCarriesApproval 运行记录必须携带阶段审批标记 ——
+// 前端节点流按 run.stages[i].approval 显示「· 审批」标签, 曾因 StageRun 缺字段而永远不显示。
+func TestStageRunCarriesApproval(t *testing.T) {
+	e := newTestEngine(t)
+	p := approvalPipeline(e, "carry-approval", []Stage{
+		{Name: "构建", Steps: []Step{{Name: "build", Command: "echo build"}}},
+		{Name: "发布", Approval: true, Steps: []Step{{Name: "deploy", Command: "echo deploy"}}},
+	})
+	run, err := e.Trigger(p.ID, TriggerManual)
+	if err != nil {
+		t.Fatalf("Trigger: %v", err)
+	}
+	// 本用例刻意停在审批等待; Windows 上未结束的 run 会占着日志文件句柄阻塞 TempDir 清理,
+	// 故结束时取消 run 并等它落地, 再停引擎(Stop 在 newTestEngine 的 t.Cleanup 里也会调, 幂等)
+	t.Cleanup(func() {
+		_ = e.Cancel(run.ID)
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if r, _ := e.GetRun(run.ID); r.Status == StatusCanceled {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		e.Stop()
+		time.Sleep(100 * time.Millisecond)
+	})
+	// 审批等待标记落在阶段状态上(引擎: sr.Status = StatusWaiting), run 整体仍 running
+	waitCond(t, "进入审批等待", func() bool {
+		r, _ := e.GetRun(run.ID)
+		return len(r.Stages) > 1 && r.Stages[1].Status == StatusWaiting
+	})
+	r, _ := e.GetRun(run.ID)
+	if len(r.Stages) != 2 {
+		t.Fatalf("stages=%d, 期望 2", len(r.Stages))
+	}
+	if r.Stages[0].Approval {
+		t.Error("构建阶段不应带审批标记")
+	}
+	if !r.Stages[1].Approval {
+		t.Error("发布阶段(Approval:true)的运行记录缺 approval 标记 —— 前端节点流不会显示「· 审批」")
+	}
+	// 序列化后也要在(前端读取的是 JSON)
+	raw, _ := json.Marshal(r)
+	if !strings.Contains(string(raw), `"approval":true`) {
+		t.Errorf("运行记录 JSON 缺 approval:true: %s", string(raw)[:minInt(len(raw), 300)])
+	}
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
