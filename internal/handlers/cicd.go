@@ -222,8 +222,10 @@ func cicdExecLocal(ctx context.Context, workspace, command string, env []cicd.Va
 	wg.Add(2)
 	go scan(stdout)
 	go scan(stderr)
-	waitErr := cmd.Wait()
+	// 必须先等读取 goroutine 收完再 Wait: cmd.Wait 会关闭 StdoutPipe/StderrPipe,
+	// 先 Wait 会截断尚未读完的输出(实测偶发丢整段 stdout, 上层误判为空)。
 	wg.Wait()
+	waitErr := cmd.Wait()
 	if ctx.Err() != nil {
 		return -1, ctx.Err()
 	}

@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // NginxUpstreamServer upstream 内单个 server 行的结构化视图
@@ -321,41 +322,178 @@ func (e *Engine) NginxProbe(hostID string) (*NginxProbe, error) {
 	return probe, nil
 }
 
-// NginxApply 应用 upstream 改写: 逐文件 base64 推 .new → nginx -t → 原子替换 → reload(失败回滚)
+// upstreamBlockName 从新块文本里取出 upstream 名(用于在文件中定位目标块)。
+func upstreamBlockName(newBlock string) (string, error) {
+	fields := strings.Fields(newBlock)
+	if len(fields) < 2 || fields[0] != "upstream" {
+		return "", fmt.Errorf("新块不是 upstream 定义")
+	}
+	name := strings.TrimSuffix(fields[1], "{")
+	if name == "" || strings.ContainsAny(name, "{};'\"") {
+		return "", fmt.Errorf("upstream 名非法: %q", fields[1])
+	}
+	return name, nil
+}
+
+// replaceUpstreamBlock 在 content 中定位 `upstream <name> { ... }` 整块并替换为 newBlock。
+// 不依赖原始块的缩进/空白(前端解析出的 raw 与文件原文缩进可能不一致)。
+// upstream 块内部不会出现嵌套花括号, 所以只需平铺扫描花括号配对。
+func replaceUpstreamBlock(content, name, newBlock string) (string, error) {
+	const needle = "upstream"
+	from := 0
+	for {
+		idx := strings.Index(content[from:], needle)
+		if idx < 0 {
+			return "", fmt.Errorf("未找到 upstream %s", name)
+		}
+		idx += from
+		from = idx + len(needle)
+		// 关键字边界: 前一字符不能是名字符(避开 myupstream)
+		if idx > 0 {
+			if c := content[idx-1]; (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' {
+				continue
+			}
+		}
+		// 后面必须是空白 + 目标名 + 空白/{
+		rest := content[from:]
+		trimmed := strings.TrimLeft(rest, " \t\r\n")
+		if trimmed == "" || !strings.HasPrefix(trimmed, name) {
+			continue
+		}
+		after := trimmed[len(name):]
+		if after == "" {
+			continue
+		}
+		switch after[0] {
+		case ' ', '\t', '\r', '\n', '{':
+		default:
+			continue
+		}
+		braceRel := strings.IndexByte(trimmed, '{')
+		if braceRel < 0 {
+			return "", fmt.Errorf("upstream %s 缺少 {", name)
+		}
+		openAbs := from + (len(rest) - len(trimmed)) + braceRel
+		depth := 0
+		closeAbs := -1
+		for j := openAbs; j < len(content); j++ {
+			switch content[j] {
+			case '{':
+				depth++
+			case '}':
+				depth--
+				if depth == 0 {
+					closeAbs = j
+				}
+			}
+			if closeAbs >= 0 {
+				break
+			}
+		}
+		if closeAbs < 0 {
+			return "", fmt.Errorf("upstream %s 缺少匹配的 }", name)
+		}
+		return content[:idx] + newBlock + content[closeAbs+1:], nil
+	}
+}
+
+// NginxApply 应用 upstream 改写: 读原文 → 按名替换 upstream 块(保留同文件其余内容)
+// → 备份原文 → 换入新文件 → 对新配置跑 nginx -t → 通过则 reload, 失败则回滚。
+//
+// 历史缺陷(已修):
+//  1. 旧实现直接 `base64 -d > file`, 把 ed.New(仅 upstream 块文本)当成整个配置文件写入,
+//     会把同文件里的 server 块全部截断丢失(站点直接 502/拒连)。
+//  2. `nginx -t` 写在换文件之前, 校验的是旧配置, 新配置语法错误也能"通过"。
+//  3. 临时文件名固定, 并发 apply 在同一临时文件/读窗口上互相踩踏(实测 8 并发仅 8/40 成功)。
 func (e *Engine) NginxApply(hostID string, req *NginxApplyRequest) error {
 	if len(req.Edits) == 0 {
 		return fmt.Errorf("没有需要应用的修改")
 	}
-	script := "set -e; "
-	for i, ed := range req.Edits {
-		b64 := base64.StdEncoding.EncodeToString([]byte(ed.New))
-		tmp := fmt.Sprintf("%s.opscore-new-%d", ed.File, i)
-		script += fmt.Sprintf("echo %s | base64 -d > %s; ", shq(b64), shq(tmp))
+	// 串行化: 并发 apply 会在固定临时文件名与读窗口上互相踩踏
+	e.nginxApplyMu.Lock()
+	defer e.nginxApplyMu.Unlock()
+
+	// 每次调用用唯一后缀, 避免与残留临时文件/并发调用冲突
+	suffix := fmt.Sprintf(".%d", time.Now().UnixNano())
+	type plan struct {
+		file    string
+		content string
 	}
-	script += "nginx -t >/dev/null 2>&1; "
-	for i, ed := range req.Edits {
-		bak := fmt.Sprintf("%s.opscore-bak-%d", ed.File, i)
-		script += fmt.Sprintf("cp %s %s; mv %s.opscore-new-%d %s; ", shq(ed.File), shq(bak), shq(ed.File), i, shq(ed.File))
+	plans := make([]plan, 0, len(req.Edits))
+	seen := map[string]bool{}
+	for _, ed := range req.Edits {
+		if !strings.HasPrefix(ed.File, "/") || strings.ContainsAny(ed.File, "'\n\r") {
+			return fmt.Errorf("文件路径非法: %s", ed.File)
+		}
+		if seen[ed.File] {
+			return fmt.Errorf("同一文件不能在一次请求里改多块: %s", ed.File)
+		}
+		name, err := upstreamBlockName(ed.New)
+		if err != nil {
+			return err
+		}
+		// 读原文(base64 避开任何转义问题)
+		raw, rc, err := e.ExecLineOutput(hostID, "base64 < "+shq(ed.File)+" | tr -d '\n'")
+		if err != nil {
+			return err
+		}
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return fmt.Errorf("读取配置文件失败(退出码 %d, 输出为空): %s", rc, ed.File)
+		}
+		cur, err := base64.StdEncoding.DecodeString(raw)
+		if err != nil {
+			return fmt.Errorf("解码配置文件失败 %s: %w", ed.File, err)
+		}
+		next, err := replaceUpstreamBlock(string(cur), name, strings.TrimRight(ed.New, "\n"))
+		if err != nil {
+			return fmt.Errorf("%s: %w", ed.File, err)
+		}
+		plans = append(plans, plan{file: ed.File, content: next})
+		seen[ed.File] = true
 	}
-	script += "(nginx -s reload 2>/dev/null || nginx); "
-	for i, ed := range req.Edits {
-		script += fmt.Sprintf("rm -f %s.opscore-bak-%d; ", shq(ed.File), i)
+
+	var b strings.Builder
+	b.WriteString("set -e\n")
+	for i, pl := range plans {
+		tmp := fmt.Sprintf("%s.opscore-new-%d-%s", pl.file, i, suffix)
+		bak := fmt.Sprintf("%s.opscore-bak-%d-%s", pl.file, i, suffix)
+		b.WriteString("printf %s " + shq(base64.StdEncoding.EncodeToString([]byte(pl.content))) + " | base64 -d > " + shq(tmp) + "\n")
+		b.WriteString("cp -p " + shq(pl.file) + " " + shq(bak) + "\n")
 	}
-	script += "echo APPLY_OK"
-	out, rc, err := e.ExecLineOutput(hostID, script)
+	// 换入新文件后再校验(校验的必须是新配置)
+	for i, pl := range plans {
+		tmp := fmt.Sprintf("%s.opscore-new-%d-%s", pl.file, i, suffix)
+		b.WriteString("mv " + shq(tmp) + " " + shq(pl.file) + "\n")
+	}
+	b.WriteString("if nginx -t >/dev/null 2>&1; then\n")
+	b.WriteString("  (nginx -s reload 2>/dev/null || nginx) >/dev/null 2>&1 || true\n")
+	for i, pl := range plans {
+		bak := fmt.Sprintf("%s.opscore-bak-%d-%s", pl.file, i, suffix)
+		b.WriteString("  rm -f " + shq(bak) + "\n")
+	}
+	b.WriteString("  echo APPLY_OK\n")
+	b.WriteString("else\n")
+	b.WriteString("  nginx -t 2>&1 | tail -5\n")
+	for i, pl := range plans {
+		bak := fmt.Sprintf("%s.opscore-bak-%d-%s", pl.file, i, suffix)
+		b.WriteString("  mv " + shq(bak) + " " + shq(pl.file) + "\n")
+	}
+	b.WriteString("  echo APPLY_FAIL\n")
+	b.WriteString("  exit 1\n")
+	b.WriteString("fi\n")
+
+	out, rc, err := e.ExecLineOutput(hostID, b.String())
 	if err != nil {
 		return err
 	}
 	if rc != 0 || !strings.Contains(out, "APPLY_OK") {
-		rollback := "set -e; "
-		for i, ed := range req.Edits {
-			bak := fmt.Sprintf("%s.opscore-bak-%d", ed.File, i)
-			rollback += fmt.Sprintf("if [ -f %s ]; then mv %s %s; fi; ", shq(bak), shq(bak), shq(ed.File))
+		detail := strings.TrimSpace(strings.ReplaceAll(out, "APPLY_FAIL", ""))
+		if len(detail) > 300 {
+			detail = detail[:300]
 		}
-		_, _, _ = e.ExecLineOutput(hostID, rollback)
-		detail := strings.TrimSpace(out)
-		if len(detail) > 200 {
-			detail = detail[:200]
+		if detail == "" {
+			detail = fmt.Sprintf("退出码 %d", rc)
 		}
 		return fmt.Errorf("应用失败(已回滚): %s", detail)
 	}

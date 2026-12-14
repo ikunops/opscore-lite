@@ -468,6 +468,10 @@ type Engine struct {
 	stopOnce sync.Once
 
 	maintenance bool // 维护模式: 暂停接受新运行(在跑的不受影响), cron/webhook/手动全部拦截
+
+	// nginxApplyMu 串行化 nginx 配置应用: 同一文件的读-改-写不能并发,
+	// 否则并发请求会在同一临时文件/同一读窗口上互相踩踏(实测 8 并发仅 8/40 成功)。
+	nginxApplyMu sync.Mutex
 }
 
 // NewEngine 初始化引擎并恢复持久化状态

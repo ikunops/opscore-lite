@@ -71,9 +71,9 @@ func LvmHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		WriteJSON(w, map[string]any{
 			"hasLvm": hasLVM,
-			"pvs":    parsePVS(runLVM("pvs --noheadings --separator=| -o pv_name,pv_size,pv_free,vg_name 2>/dev/null")),
-			"vgs":    parseVGS(runLVM("vgs --noheadings --separator=| -o vg_name,vg_size,vg_free,pv_count,lv_count 2>/dev/null")),
-			"lvs":    parseLVS(runLVM("lvs --noheadings --separator=| -o lv_name,lv_size,vg_name,lv_path 2>/dev/null"), runLVM("mount | grep /dev/mapper 2>/dev/null || true")),
+			"pvs":    parsePVS(runLVM("pvs --noheadings --separator='|' -o pv_name,pv_size,pv_free,vg_name 2>/dev/null")),
+			"vgs":    parseVGS(runLVM("vgs --noheadings --separator='|' -o vg_name,vg_size,vg_free,pv_count,lv_count 2>/dev/null")),
+			"lvs":    parseLVS(runLVM("lvs --noheadings --separator='|' -o lv_name,lv_size,vg_name,lv_path 2>/dev/null"), runLVM("mount | grep /dev/mapper 2>/dev/null || true")),
 		})
 		return
 	}
@@ -337,6 +337,27 @@ func parseVGS(raw string) []VGInfo {
 	return list
 }
 
+// canonicalLvDev 把 LVM 设备路径归一化为 /dev/<vg>/<lv>:
+// mount 输出用 /dev/mapper/centos-root, 而 `lvs -o lv_path` 给 /dev/centos/root,
+// 不归一就永远匹配不上, 页面上的 LV 挂载点始终为空。
+// LVM 把名字里的 '-' 转义为 '--', 这里先占位再拆分, 避免误切名字。
+func canonicalLvDev(dev string) string {
+	const p = "/dev/mapper/"
+	if !strings.HasPrefix(dev, p) {
+		return dev
+	}
+	// LVM 把名字里的 '-' 转义为 '--'; 用哨兵替换后按第一个 '-' 切 vg/lv, 避免误切
+	const sentinel = ""
+	rest := strings.ReplaceAll(dev[len(p):], "--", sentinel)
+	i := strings.Index(rest, "-")
+	if i <= 0 {
+		return dev
+	}
+	vg := strings.ReplaceAll(rest[:i], sentinel, "-")
+	lv := strings.ReplaceAll(rest[i+1:], sentinel, "-")
+	return "/dev/" + vg + "/" + lv
+}
+
 func parseLVS(raw, mountOut string) []LVInfo {
 	if raw == "" {
 		return nil
@@ -345,7 +366,7 @@ func parseLVS(raw, mountOut string) []LVInfo {
 	for _, line := range strings.Split(mountOut, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) >= 3 {
-			mounts[fields[0]] = fields[2]
+			mounts[canonicalLvDev(fields[0])] = fields[2]
 		}
 	}
 	var list []LVInfo
@@ -363,7 +384,7 @@ func parseLVS(raw, mountOut string) []LVInfo {
 			Size:    strings.TrimSpace(fields[1]),
 			VG:      strings.TrimSpace(fields[2]),
 			Path:    path,
-			Mounted: mounts[path],
+			Mounted: mounts[canonicalLvDev(path)],
 		})
 	}
 	return list
