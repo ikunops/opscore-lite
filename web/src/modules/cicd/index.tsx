@@ -1885,6 +1885,14 @@ function RunDetail({ runId, initialStep, onStepSelect, onClose, onChanged, onRer
                   <span className="flex-1 min-w-40 font-mono text-xs text-muted-foreground truncate" title={sp.command}>{sp.command}</span>
                   <span className="flex flex-col gap-1">
                     <StatusBadge status={sp.status} />
+                    {sp.rollbackStatus && (
+                      <span
+                        className={cn('text-[10px] font-medium',
+                          sp.rollbackStatus === 'success' ? 'text-ok' : sp.rollbackStatus === 'failed' ? 'text-destructive' : 'text-warn')}
+                        title={sp.rollbackError || undefined}>
+                        {sp.rollbackStatus === 'running' ? '自动回滚中' : sp.rollbackStatus === 'success' ? '自动回滚成功' : sp.rollbackStatus === 'failed' ? '自动回滚失败' : '自动回滚'}
+                      </span>
+                    )}
                     {sp.artifacts && sp.artifacts.length > 0 && (
                       <span className="flex gap-1.5 flex-wrap">
                         {sp.artifacts.map(a => (

@@ -30,6 +30,8 @@ type ActionSpec struct {
 	// "unsupported type: func(...)" —— 而 WriteJSON 当时吞掉了错误, /api/cicd/actions 于是
 	// 回 200 + 空 body, 前端 actions.data 永远为空, 步骤编辑器里 8 个动作全部不可选。
 	Build func(params map[string]string) (string, error) `json:"-"`
+	// Rollback 是补偿命令编译器: 只给会改变线上状态的动作配置; 流水线失败时逆序执行。
+	Rollback func(params map[string]string) (string, error) `json:"-"`
 }
 
 func required(params map[string]string, names ...string) error {
@@ -96,6 +98,42 @@ var actionRegistry = map[string]ActionSpec{
 				ns = " -n " + shq(p["NAMESPACE"])
 			}
 			return fmt.Sprintf("kubectl apply -f %s%s", shq(p["MANIFEST"]), ns), nil
+		},
+	},
+	"deploy.rolling": {
+		Type: "deploy.rolling", Title: "K8s 滚动发布(更新镜像)", Category: "发布",
+		Fields: []ActionField{
+			{Name: "DEPLOYMENT", Label: "Deployment 名称", Required: true},
+			{Name: "CONTAINER", Label: "容器名称", Placeholder: "app", Required: true},
+			{Name: "IMAGE", Label: "新镜像(可含 ${BUILD_NUMBER})", Placeholder: "registry.example.com/team/app:${BUILD_NUMBER}", Required: true},
+			{Name: "NAMESPACE", Label: "命名空间(可空)", Placeholder: "default"},
+			{Name: "TIMEOUT", Label: "等待超时(秒)", Placeholder: "180"},
+		},
+		Build: func(p map[string]string) (string, error) {
+			if err := required(p, "DEPLOYMENT", "CONTAINER", "IMAGE"); err != nil {
+				return "", err
+			}
+			timeout := p["TIMEOUT"]
+			if timeout == "" {
+				timeout = "180"
+			}
+			ns := ""
+			if p["NAMESPACE"] != "" {
+				ns = " -n " + shq(p["NAMESPACE"])
+			}
+			return fmt.Sprintf("kubectl%s set image deploy/%s %s=%s && kubectl%s rollout status deploy/%s --timeout=%ss",
+				ns, shq(p["DEPLOYMENT"]), shq(p["CONTAINER"]), shq(p["IMAGE"]), ns, shq(p["DEPLOYMENT"]), timeout), nil
+		},
+		Rollback: func(p map[string]string) (string, error) {
+			if err := required(p, "DEPLOYMENT", "CONTAINER"); err != nil {
+				return "", err
+			}
+			ns := ""
+			if p["NAMESPACE"] != "" {
+				ns = " -n " + shq(p["NAMESPACE"])
+			}
+			return fmt.Sprintf("kubectl%s rollout undo deploy/%s && kubectl%s rollout status deploy/%s --timeout=180s",
+				ns, shq(p["DEPLOYMENT"]), ns, shq(p["DEPLOYMENT"])), nil
 		},
 	},
 	"k8s.rollout": {

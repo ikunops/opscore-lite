@@ -66,13 +66,13 @@ type Trigger struct {
 
 // Step 阶段内的最小执行单元
 type Step struct {
-	Name           string   `json:"name"`
-	Command        string   `json:"command"`
-	ContinueOnFail bool     `json:"continueOnFail"`
-	TimeoutMin     int      `json:"timeoutMin"`
-	Artifacts      []string `json:"artifacts"`     // 制品路径(相对工作目录, 支持 * 通配), 步骤成功后归档
-	PullArtifact   string   `json:"pullArtifact"`  // 运行前把同次运行已收集的制品推送到本步骤主机工作目录
-	Action         string   `json:"action,omitempty"`         // 结构化动作类型(空=按 command 作 shell 执行)
+	Name           string            `json:"name"`
+	Command        string            `json:"command"`
+	ContinueOnFail bool              `json:"continueOnFail"`
+	TimeoutMin     int               `json:"timeoutMin"`
+	Artifacts      []string          `json:"artifacts"`        // 制品路径(相对工作目录, 支持 * 通配), 步骤成功后归档
+	PullArtifact   string            `json:"pullArtifact"`     // 运行前把同次运行已收集的制品推送到本步骤主机工作目录
+	Action         string            `json:"action,omitempty"` // 结构化动作类型(空=按 command 作 shell 执行)
 	Params         map[string]string `json:"params,omitempty"` // 动作参数(注入步骤环境变量)
 }
 
@@ -87,12 +87,12 @@ type Stage struct {
 
 // ParamDef 参数化构建的参数定义(触发时可填值, 注入为环境变量)
 type ParamDef struct {
-	Name    string   `json:"name"`              // 注入的环境变量名(建议大写)
-	Label   string   `json:"label"`
-	Type    string   `json:"type"`              // text | textarea | select | number
-	Default string   `json:"default,omitempty"`
-	Options []string `json:"options,omitempty"` // select 用
-	Required bool    `json:"required"`
+	Name     string   `json:"name"` // 注入的环境变量名(建议大写)
+	Label    string   `json:"label"`
+	Type     string   `json:"type"` // text | textarea | select | number
+	Default  string   `json:"default,omitempty"`
+	Options  []string `json:"options,omitempty"` // select 用
+	Required bool     `json:"required"`
 }
 
 // Source 代码源: 配置后引擎在首阶段自动注入"拉取代码"步骤
@@ -103,23 +103,23 @@ type Source struct {
 
 // Pipeline 流水线定义
 type Pipeline struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	Env         []Var     `json:"env"`
-	Trigger     Trigger   `json:"trigger"`
-	Stages      []Stage   `json:"stages"`
-	Params      []ParamDef `json:"params"`              // 参数化构建(触发时可填值); 不用 omitempty: 空数组也要输出, 否则前端拿到 undefined
-	Source      Source     `json:"source"`              // 代码源(可选)
-	RegistryID  string     `json:"registryId,omitempty"` // 镜像仓库 → 注入 REGISTRY/REGISTRY_USER/REGISTRY_PASS
-	KubeCredID  string    `json:"kubeCredId,omitempty"` // kubeconfig 凭据 → 注入 KUBECONFIG
-	TimeoutMin  int       `json:"timeoutMin"`
-	MaxRuns     int       `json:"maxRuns"`
-	NotifyURL     string    `json:"notifyURL"`              // 完成通知地址
-	NotifyChannel string    `json:"notifyChannel"`           // 空=通用JSON / dingtalk / feishu / wecom
-	NotifySecret  string    `json:"notifySecret,omitempty"`  // 钉钉机器人加签密钥
-	CreatedAt     time.Time `json:"createdAt"`
-	UpdatedAt     time.Time `json:"updatedAt"`
+	ID            string     `json:"id"`
+	Name          string     `json:"name"`
+	Description   string     `json:"description"`
+	Env           []Var      `json:"env"`
+	Trigger       Trigger    `json:"trigger"`
+	Stages        []Stage    `json:"stages"`
+	Params        []ParamDef `json:"params"`               // 参数化构建(触发时可填值); 不用 omitempty: 空数组也要输出, 否则前端拿到 undefined
+	Source        Source     `json:"source"`               // 代码源(可选)
+	RegistryID    string     `json:"registryId,omitempty"` // 镜像仓库 → 注入 REGISTRY/REGISTRY_USER/REGISTRY_PASS
+	KubeCredID    string     `json:"kubeCredId,omitempty"` // kubeconfig 凭据 → 注入 KUBECONFIG
+	TimeoutMin    int        `json:"timeoutMin"`
+	MaxRuns       int        `json:"maxRuns"`
+	NotifyURL     string     `json:"notifyURL"`              // 完成通知地址
+	NotifyChannel string     `json:"notifyChannel"`          // 空=通用JSON / dingtalk / feishu / wecom
+	NotifySecret  string     `json:"notifySecret,omitempty"` // 钉钉机器人加签密钥
+	CreatedAt     time.Time  `json:"createdAt"`
+	UpdatedAt     time.Time  `json:"updatedAt"`
 }
 
 // normalizePipeline 把可选集合字段的 nil 规范化为空 slice。
@@ -147,23 +147,25 @@ func normalizePipeline(p *Pipeline) {
 
 // Artifact 归档制品(每步骤一个 tar.gz)
 type Artifact struct {
-	Step  string `json:"step"`           // 步骤名
-	File  string `json:"file"`           // 服务器侧文件名 s<i>-step<j>.tar.gz
-	Size  int64  `json:"size"`           // 归档字节数
-	Paths string `json:"paths"`          // 声明的收集路径
+	Step  string `json:"step"`  // 步骤名
+	File  string `json:"file"`  // 服务器侧文件名 s<i>-step<j>.tar.gz
+	Size  int64  `json:"size"`  // 归档字节数
+	Paths string `json:"paths"` // 声明的收集路径
 }
 
 // StepRun / StageRun / Run 运行实例(含定义快照)
 type StepRun struct {
-	Name       string     `json:"name"`
-	Command    string     `json:"command"`
-	Status     string     `json:"status"`
-	ExitCode   int        `json:"exitCode"`
-	StartedAt  time.Time  `json:"startedAt,omitempty"`
-	FinishedAt time.Time  `json:"finishedAt,omitempty"`
-	DurationMs int64      `json:"durationMs"`
-	Artifacts  []Artifact `json:"artifacts,omitempty"`
-	Quality    *StepQuality `json:"quality,omitempty"` // 质量检查动作(test.junit)解析出的测试汇总
+	Name           string       `json:"name"`
+	Command        string       `json:"command"`
+	Status         string       `json:"status"`
+	ExitCode       int          `json:"exitCode"`
+	StartedAt      time.Time    `json:"startedAt,omitempty"`
+	FinishedAt     time.Time    `json:"finishedAt,omitempty"`
+	DurationMs     int64        `json:"durationMs"`
+	Artifacts      []Artifact   `json:"artifacts,omitempty"`
+	Quality        *StepQuality `json:"quality,omitempty"` // 质量检查动作(test.junit)解析出的测试汇总
+	RollbackStatus string       `json:"rollbackStatus,omitempty"`
+	RollbackError  string       `json:"rollbackError,omitempty"`
 }
 
 // StepQuality 质量检查动作(test.junit)的测试汇总(JUnit 报告统计)
@@ -182,21 +184,21 @@ type StageRun struct {
 }
 
 type Run struct {
-	ID         string     `json:"id"`
-	PipelineID string     `json:"pipelineId"`
-	Pipeline   string     `json:"pipeline"`
-	Trigger    string     `json:"trigger"`
-	Status     string     `json:"status"`
-	Commit     string     `json:"commit,omitempty"` // 拉取代码步骤捕获的 git commit(hash+标题)
-	Branch     string     `json:"branch,omitempty"` // 本次运行所用分支(重跑用)
+	ID         string            `json:"id"`
+	PipelineID string            `json:"pipelineId"`
+	Pipeline   string            `json:"pipeline"`
+	Trigger    string            `json:"trigger"`
+	Status     string            `json:"status"`
+	Commit     string            `json:"commit,omitempty"`    // 拉取代码步骤捕获的 git commit(hash+标题)
+	Branch     string            `json:"branch,omitempty"`    // 本次运行所用分支(重跑用)
 	RunParams  map[string]string `json:"runParams,omitempty"` // 触发时填写的参数值
-	Canceling  bool       `json:"canceling,omitempty"`
-	Progress   int        `json:"progress"` // 完成步骤占比(读取时计算)
-	Stages     []StageRun `json:"stages"`
-	StartedAt  time.Time  `json:"startedAt,omitempty"`
-	FinishedAt time.Time  `json:"finishedAt,omitempty"`
-	DurationMs int64      `json:"durationMs"`
-	Error      string     `json:"error,omitempty"`
+	Canceling  bool              `json:"canceling,omitempty"`
+	Progress   int               `json:"progress"` // 完成步骤占比(读取时计算)
+	Stages     []StageRun        `json:"stages"`
+	StartedAt  time.Time         `json:"startedAt,omitempty"`
+	FinishedAt time.Time         `json:"finishedAt,omitempty"`
+	DurationMs int64             `json:"durationMs"`
+	Error      string            `json:"error,omitempty"`
 }
 
 // runProgress 已进入终态的步骤占比(0-100)
@@ -441,10 +443,10 @@ type Engine struct {
 	registriesFile *store.JSONFile
 	scriptsFile    *store.JSONFile
 
-	Exec    ExecFunc    // main.go 注入
+	Exec       ExecFunc       // main.go 注入
 	ExecDirect ExecDirectFunc // main.go 注入: 探测/配置应用等控制面命令直连通道(不走流式)
-	Collect CollectFunc // main.go 注入(制品归档; nil=跳过收集)
-	Push    PushFunc    // main.go 注入(制品分发; nil=远程拉取失败)
+	Collect    CollectFunc    // main.go 注入(制品归档; nil=跳过收集)
+	Push       PushFunc       // main.go 注入(制品分发; nil=远程拉取失败)
 
 	mu         sync.RWMutex
 	pipes      []*Pipeline
@@ -1072,6 +1074,16 @@ func (e *Engine) execute(req runRequest) {
 	}
 
 	runStatus := StatusSuccess
+	type rollbackEntry struct {
+		stageIndex int
+		stepIndex  int
+		host       string
+		workspace  string
+		env        []Var
+		command    string
+		name       string
+	}
+	var rollbacks []rollbackEntry
 	runErr := ""
 overall:
 	for i := range p.Stages {
@@ -1236,6 +1248,22 @@ overall:
 			writeLine(fmt.Sprintf("──── [步骤 %d/%d] %s → %s (exit %d, %s) ────",
 				j+1, len(defs), step.Name, spr.Status, exit, time.Duration(spr.DurationMs)*time.Millisecond))
 
+			if spr.Status == StatusSuccess && step.Action != "" {
+				if rb, rerr := CompileRollback(step.Action, step.Params); rerr != nil {
+					writeLine("[warn] 生成回滚命令失败: " + rerr.Error())
+				} else if rb != "" {
+					rollbacks = append(rollbacks, rollbackEntry{
+						stageIndex: i,
+						stepIndex:  j,
+						host:       stage.Host,
+						workspace:  stage.Workspace,
+						env:        append([]Var{}, stepEnv...),
+						command:    rb,
+						name:       step.Name,
+					})
+					writeLine("[rollback] 已登记补偿: " + step.Name)
+				}
+			}
 			if spr.Status == StatusSuccess && len(step.Artifacts) > 0 {
 				e.collectArtifacts(ctx, run.ID, i, j, step, stage, writeLine, spr)
 			}
@@ -1279,6 +1307,40 @@ overall:
 	}
 
 	// kubeconfig 临时文件清理(尽力而为, 失败不影响结果)
+	if (runStatus == StatusFailed || runStatus == StatusCanceled) && len(rollbacks) > 0 {
+		writeLine(fmt.Sprintf("[rollback] 流水线 %s, 开始逆序回滚 %d 个已生效动作", runStatus, len(rollbacks)))
+		for k := len(rollbacks) - 1; k >= 0; k-- {
+			rb := rollbacks[k]
+			e.mu.Lock()
+			spr := &run.Stages[rb.stageIndex].Steps[rb.stepIndex]
+			spr.RollbackStatus = StatusRunning
+			e.mu.Unlock()
+			e.persistRuns()
+			writeLine(fmt.Sprintf("[rollback] 回滚步骤: %s", rb.name))
+			rbCtx, rbCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			exit, rerr := e.execCall(rbCtx, rb.host, rb.workspace, rb.command, rb.env, writeLine)
+			rbCancel()
+			e.mu.Lock()
+			if rerr != nil || exit != 0 {
+				spr.RollbackStatus = StatusFailed
+				if rerr != nil {
+					spr.RollbackError = rerr.Error()
+				} else {
+					spr.RollbackError = fmt.Sprintf("exit %d", exit)
+				}
+			} else {
+				spr.RollbackStatus = StatusSuccess
+				spr.RollbackError = ""
+			}
+			e.mu.Unlock()
+			e.persistRuns()
+			if spr.RollbackStatus == StatusSuccess {
+				writeLine(fmt.Sprintf("[rollback] %s 回滚成功", rb.name))
+			} else {
+				writeLine(fmt.Sprintf("[rollback] %s 回滚失败: %s", rb.name, spr.RollbackError))
+			}
+		}
+	}
 	if len(kubeDone) > 0 {
 		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		for host := range kubeDone {

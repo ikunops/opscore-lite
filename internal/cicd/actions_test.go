@@ -118,3 +118,104 @@ func TestActionsCatalogIsJSONSerializable(t *testing.T) {
 		}
 	}
 }
+
+func TestDeployActionsExposeRollback(t *testing.T) {
+	cases := []struct {
+		action string
+		params map[string]string
+		want   []string
+	}{
+		{"nginx.bgswitch", map[string]string{"CONF": "/etc/nginx/site.conf", "MARKER": "server_name demo", "ROOT_BLUE": "/opt/app/blue", "ROOT_GREEN": "/opt/app/green", "MODE": "green"}, []string{"nginx -s reload", "/opt/app/blue", "sed -i"}},
+		{"nginx.canary", map[string]string{"CONF": "/etc/nginx/up.conf", "PORT_BLUE": "9001", "PORT_GREEN": "9002", "GREEN_WEIGHT": "20"}, []string{"nginx -s reload", "9001", "9002"}},
+		{"deploy.rolling", map[string]string{"DEPLOYMENT": "api", "NAMESPACE": "prod", "CONTAINER": "api", "IMAGE": "registry.example.com/team/api:${BUILD_NUMBER}"}, []string{"kubectl", "rollout", "api"}},
+	}
+	for _, tc := range cases {
+		cmd, err := CompileRollback(tc.action, tc.params)
+		if err != nil {
+			t.Fatalf("%s rollback: %v", tc.action, err)
+		}
+		for _, w := range tc.want {
+			if !strings.Contains(cmd, w) {
+				t.Errorf("%s rollback missing %q: %s", tc.action, w, cmd)
+			}
+		}
+	}
+	// 回归: 回滚 sed 表达式必须以 # 收尾(否则真机会报 unterminated `s' command)
+	for _, action := range []string{"nginx.bgswitch", "nginx.canary"} {
+		params := map[string]string{"CONF": "/tmp/x.conf", "MARKER": "listen 18090", "ROOT_BLUE": "/opt/blue", "ROOT_GREEN": "/opt/green", "MODE": "green", "PORT_BLUE": "9001", "PORT_GREEN": "9002", "GREEN_WEIGHT": "20"}
+		cmd, err := CompileRollback(action, params)
+		if err != nil {
+			t.Fatalf("%s rollback: %v", action, err)
+		}
+		if !strings.Contains(cmd, "#'") || strings.Contains(cmd, "unterminated") {
+			t.Errorf("%s rollback sed must end with #: %s", action, cmd)
+		}
+	}
+	if cmd, err := CompileRollback("health.http", map[string]string{"URL": "http://x/healthz"}); err != nil || cmd != "" {
+		t.Errorf("read-only action must not rollback: cmd=%q err=%v", cmd, err)
+	}
+}
+
+func TestDeployRollingAction(t *testing.T) {
+	cmd, err := CompileAction("deploy.rolling", map[string]string{"DEPLOYMENT": "api", "NAMESPACE": "prod", "CONTAINER": "api", "IMAGE": "registry.example.com/team/api:${BUILD_NUMBER}"})
+	if err != nil {
+		t.Fatalf("deploy.rolling: %v", err)
+	}
+	for _, want := range []string{"kubectl", "set", "image", "api", "rollout", "status", "prod"} {
+		if !strings.Contains(cmd, want) {
+			t.Errorf("rolling command missing %q: %s", want, cmd)
+		}
+	}
+}
+
+func TestRollbackOnlyOnFailure(t *testing.T) {
+	t.Run("success skips rollback", func(t *testing.T) {
+		e := newTestEngine(t)
+		var cmds []string
+		e.Exec = func(ctx context.Context, hostID, workspace, command string, env []Var, onLine func(string)) (int, error) {
+			cmds = append(cmds, command)
+			return 0, nil
+		}
+		p := &Pipeline{Name: "success-no-rollback", Trigger: Trigger{Manual: true}, MaxRuns: 10, Stages: []Stage{{Name: "deploy", Steps: []Step{{Name: "bg", Action: "nginx.bgswitch", Params: map[string]string{"CONF": "/tmp/x.conf", "MARKER": "demo", "ROOT_BLUE": "/opt/blue", "ROOT_GREEN": "/opt/green", "MODE": "green"}}}}}}
+		if err := e.SavePipeline(p); err != nil {
+			t.Fatal(err)
+		}
+		rr, _ := e.Trigger(p.ID, TriggerManual)
+		waitCond(t, "success", func() bool { _run, _ := e.GetRun(rr.ID); return _run.Status == StatusSuccess })
+		if len(cmds) != 1 {
+			t.Fatalf("success pipeline should execute only 1 command, got %d: %v", len(cmds), cmds)
+		}
+	})
+	t.Run("failure rolls back reverse", func(t *testing.T) {
+		e := newTestEngine(t)
+		var cmds []string
+		e.Exec = func(ctx context.Context, hostID, workspace, command string, env []Var, onLine func(string)) (int, error) {
+			cmds = append(cmds, command)
+			if strings.Contains(command, "fail-now") {
+				return 1, nil
+			}
+			return 0, nil
+		}
+		p := &Pipeline{Name: "failure-rollback", Trigger: Trigger{Manual: true}, MaxRuns: 10, Stages: []Stage{
+			{Name: "deployA", Steps: []Step{{Name: "bg", Action: "nginx.bgswitch", Params: map[string]string{"CONF": "/tmp/x.conf", "MARKER": "demo", "ROOT_BLUE": "/opt/blue", "ROOT_GREEN": "/opt/green", "MODE": "green"}}}},
+			{Name: "deployB", Steps: []Step{{Name: "canary", Action: "nginx.canary", Params: map[string]string{"CONF": "/tmp/up.conf", "PORT_BLUE": "9001", "PORT_GREEN": "9002", "GREEN_WEIGHT": "20"}}}},
+			{Name: "verify", Steps: []Step{{Name: "fail", Command: "fail-now"}}},
+		}}
+		if err := e.SavePipeline(p); err != nil {
+			t.Fatal(err)
+		}
+		rr, _ := e.Trigger(p.ID, TriggerManual)
+		waitCond(t, "failure", func() bool { _run, _ := e.GetRun(rr.ID); return _run.Status == StatusFailed })
+		if len(cmds) < 5 {
+			t.Fatalf("expected 2 deploys + 1 fail + 2 rollbacks, got %d: %v", len(cmds), cmds)
+		}
+		last2 := cmds[len(cmds)-2:]
+		if !strings.Contains(last2[0], "9001") || !strings.Contains(last2[1], "/opt/blue") {
+			t.Errorf("rollback order wrong, last two: %v", last2)
+		}
+		_final, _ := e.GetRun(rr.ID)
+		if _final.Stages[0].Steps[0].RollbackStatus != StatusSuccess || rr.Stages[1].Steps[0].RollbackStatus != StatusSuccess {
+			t.Errorf("rollback status not recorded: %+v / %+v", _final.Stages[0].Steps[0], _final.Stages[1].Steps[0])
+		}
+	})
+}
