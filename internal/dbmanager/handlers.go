@@ -632,6 +632,11 @@ func (h *Handlers) handleSchemas(w http.ResponseWriter, r *http.Request) {
 	}
 	schemas, err := h.svc.ListSchemas(r.Context(), id)
 	if err != nil {
+		msg := err.Error()
+		if strings.Contains(msg, "database") && strings.Contains(msg, "does not exist") {
+			writeErr(w, "数据库不存在，请检查连接配置里的数据库名: "+msg, http.StatusBadRequest)
+			return
+		}
 		writeErr(w, "列出模式失败: "+err.Error(), http.StatusInternalServerError)
 		return
 	}

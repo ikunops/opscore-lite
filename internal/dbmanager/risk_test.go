@@ -3,7 +3,6 @@ package dbmanager
 import (
 	"strings"
 	"testing"
-
 )
 
 func TestClassifySQLRisk(t *testing.T) {

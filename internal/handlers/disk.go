@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/shirou/gopsutil/v4/disk"
@@ -72,7 +74,8 @@ func DiskChildren(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 用上下文超时管控遍历,避免大目录(如 Windows 的 C:\Windows)卡死请求。
-	ctx, cancel := context.WithTimeout(r.Context(), 300*time.Second)
+	// 300s 时 C:\ 会跑到 HTTP 层先超时(实测 >120s); 15s 内收多少算多少并标 partial。
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
 	entries, err := os.ReadDir(root)
@@ -88,21 +91,42 @@ func DiskChildren(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var collected []DirEntry
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var partial atomic.Bool
+	sem := make(chan struct{}, 4) // 顶层目录并发扫, 最多 4 个 WalkDir/du 同时跑
 	for _, e := range entries {
 		if e.IsDir() && virtualDirs[e.Name()] {
 			continue
 		}
 		p := filepath.Join(root, e.Name())
 		if e.IsDir() {
-			size, err := duSize(ctx, p)
-			if err != nil {
-				dc.Partial = true
-				continue
-			}
-			collected = append(collected, DirEntry{Name: e.Name(), Path: p, Size: size, IsDir: true})
+			wg.Add(1)
+			go func(name, p string) {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-ctx.Done():
+					partial.Store(true)
+					return
+				}
+				size, err := duSize(ctx, p)
+				if err != nil {
+					partial.Store(true)
+					return
+				}
+				mu.Lock()
+				collected = append(collected, DirEntry{Name: name, Path: p, Size: size, IsDir: true})
+				mu.Unlock()
+			}(e.Name(), p)
 		} else if fi, ferr := e.Info(); ferr == nil {
 			collected = append(collected, DirEntry{Name: e.Name(), Path: p, Size: uint64(fi.Size()), IsDir: false})
 		}
+	}
+	wg.Wait()
+	if partial.Load() {
+		dc.Partial = true
 	}
 
 	sort.Slice(collected, func(i, j int) bool { return collected[i].Size > collected[j].Size })
@@ -128,7 +152,7 @@ const remoteDiskScript = `echo __OPSCORE_DF__
 df -Pk "$1" 2>/dev/null | tail -n +2
 echo __OPSCORE_DU__
 if command -v timeout >/dev/null 2>&1; then
-  timeout -k 5 45 du -kx --max-depth=1 "$1" 2>/dev/null
+  timeout -k 5 20 du -kx --max-depth=1 "$1" 2>/dev/null
   if [ $? -eq 124 ]; then echo __OPSCORE_DU_PARTIAL__; fi
 else
   du -kx --max-depth=1 "$1" 2>/dev/null
@@ -198,6 +222,9 @@ func duSize(ctx context.Context, dir string) (uint64, error) {
 			return parseDuSize(parts[0]), nil
 		}
 	}
+	if ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
 	// du 失败（权限不足、命令不存在等），回退到 Go 遍历
 	return dirSizeWalk(ctx, dir)
 }
@@ -205,7 +232,7 @@ func duSize(ctx context.Context, dir string) (uint64, error) {
 // dirSizeWalk 用 filepath.WalkDir 计算目录总大小（回退方案）。
 func dirSizeWalk(ctx context.Context, root string) (uint64, error) {
 	var total uint64
-	_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return nil // 跳过无权访问的子树
 		}
@@ -220,6 +247,9 @@ func dirSizeWalk(ctx context.Context, root string) (uint64, error) {
 		}
 		return nil
 	})
+	if err != nil {
+		return total, err
+	}
 	return total, nil
 }
 

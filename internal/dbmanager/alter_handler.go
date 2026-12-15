@@ -59,7 +59,6 @@ func toSyncAlters(cols []alterCol) []sync.ColumnAlter {
 	return out
 }
 
-
 func (h *Handlers) handleApplyAlter(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		methodNotAllowed(w)

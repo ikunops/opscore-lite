@@ -35,7 +35,9 @@ func jsonTopLevelKeys(t *testing.T, raw []byte) map[string]bool {
 }
 
 func min(a, b int) int {
-	if a < b { return a }
+	if a < b {
+		return a
+	}
 	return b
 }
 

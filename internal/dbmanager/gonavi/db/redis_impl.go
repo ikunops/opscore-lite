@@ -30,6 +30,7 @@ import (
 	"unicode/utf8"
 
 	"opscore/internal/dbmanager/gonavi/connection"
+	"opscore/internal/dbmanager/gonavi/ssh"
 
 	redis "github.com/redis/go-redis/v9"
 )
@@ -66,7 +67,8 @@ type RedisDB struct {
 	timeout  time.Duration
 	queryTO  time.Duration
 	// topology 记录连接形态(single/sentinel/cluster), 供能力清单与错误文案用
-	topology string
+	topology  string
+	forwarder *ssh.LocalForwarder // SSH 隧道(仅单机地址; Release 在 Close)
 }
 
 func newRedisDB() *RedisDB {
@@ -109,6 +111,26 @@ func (e *RedisDB) client(db int) (redis.UniversalClient, error) {
 func (e *RedisDB) Connect(config connection.ConnectionConfig) error {
 	e.timeout = redisDialTimeout(config)
 	e.queryTO = redisQueryTimeout(config)
+
+	// SSH 隧道: 与 MySQL/PG 等驱动一致, 用本地端口转发把 Host:Port 换成本地地址。
+	if config.UseSSH {
+		forwarder, err := ssh.AcquireLocalForwarder(config.SSH, config.Host, config.Port)
+		if err != nil {
+			return fmt.Errorf("创建 SSH 隧道失败：%w", err)
+		}
+		e.forwarder = forwarder
+		host, portStr, err := net.SplitHostPort(forwarder.LocalAddr)
+		if err != nil {
+			return fmt.Errorf("解析本地转发地址失败：%w", err)
+		}
+		port, err := strconv.Atoi(portStr)
+		if err != nil {
+			return fmt.Errorf("解析本地端口失败：%w", err)
+		}
+		config.Host = host
+		config.Port = port
+		config.UseSSH = false
+	}
 
 	uopts, topo, err := redisUniversalOptions(config)
 	if err != nil {
@@ -238,6 +260,12 @@ func (e *RedisDB) Close() error {
 			first = err
 		}
 		delete(e.clients, db)
+	}
+	if e.forwarder != nil {
+		if err := e.forwarder.Release(); err != nil && first == nil {
+			first = err
+		}
+		e.forwarder = nil
 	}
 	return first
 }

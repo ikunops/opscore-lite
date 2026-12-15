@@ -25,21 +25,21 @@ func TestEngineDialect(t *testing.T) {
 
 func TestMapMySQLToPG(t *testing.T) {
 	cases := map[string]string{
-		"int":                "integer",
-		"int unsigned":       "bigint",
-		"bigint":             "bigint",
-		"bigint unsigned":    "numeric(20,0)",
-		"tinyint(1)":         "boolean",
-		"varchar(64)":        "varchar(64)",
-		"longtext":           "text",
-		"blob":               "bytea",
-		"datetime":           "timestamp without time zone",
-		"datetime(3)":        "timestamp(3) without time zone",
-		"timestamp":          "timestamp with time zone",
-		"json":               "jsonb",
-		"decimal(10,2)":      "numeric(10,2)",
-		"double":             "double precision",
-		"enum('a','b')":      "varchar(255)",
+		"int":             "integer",
+		"int unsigned":    "bigint",
+		"bigint":          "bigint",
+		"bigint unsigned": "numeric(20,0)",
+		"tinyint(1)":      "boolean",
+		"varchar(64)":     "varchar(64)",
+		"longtext":        "text",
+		"blob":            "bytea",
+		"datetime":        "timestamp without time zone",
+		"datetime(3)":     "timestamp(3) without time zone",
+		"timestamp":       "timestamp with time zone",
+		"json":            "jsonb",
+		"decimal(10,2)":   "numeric(10,2)",
+		"double":          "double precision",
+		"enum('a','b')":   "varchar(255)",
 	}
 	for src, want := range cases {
 		got, _ := mapMySQLToPG(parseTypeName(src))
@@ -51,18 +51,18 @@ func TestMapMySQLToPG(t *testing.T) {
 
 func TestMapPGToMySQL(t *testing.T) {
 	cases := map[string]string{
-		"integer":            "int",
-		"bigint":             "bigint",
-		"boolean":            "tinyint(1)",
-		"character varying(32)": "varchar(32)",
-		"text":               "text",
-		"bytea":              "blob",
-		"timestamptz":        "datetime(6)",
+		"integer":                  "int",
+		"bigint":                   "bigint",
+		"boolean":                  "tinyint(1)",
+		"character varying(32)":    "varchar(32)",
+		"text":                     "text",
+		"bytea":                    "blob",
+		"timestamptz":              "datetime(6)",
 		"timestamp with time zone": "datetime(6)",
-		"jsonb":              "json",
-		"uuid":               "char(36)",
-		"numeric(12,4)":      "decimal(12,4)",
-		"serial":             "text", // serial 不是基础类型, 落默认(由 AutoIncr 语义处理)
+		"jsonb":                    "json",
+		"uuid":                     "char(36)",
+		"numeric(12,4)":            "decimal(12,4)",
+		"serial":                   "text", // serial 不是基础类型, 落默认(由 AutoIncr 语义处理)
 	}
 	for src, want := range cases {
 		got, _ := mapPGToMySQL(parseTypeName(src))

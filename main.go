@@ -191,6 +191,7 @@ func main() {
 	dbStore := dbmanager.NewStore(func() central.CentralStore { return cs }, auth.GetToken())
 	dbPool := dbmanager.NewDatabasePool(dbStore, 8)
 	dbMod := dbmanager.Module(dbStore, dbPool)
+	guardPluginRoutes(dbMod, dbmanager.PluginID)
 	reg.Register(dbMod)
 	defer dbPool.Close()
 
@@ -210,6 +211,7 @@ func main() {
 	defer logSvc.Stop()
 	lmMod := logmonitor.Module(logStore, logSvc, logArchiver, filepath.Join(dataDir, "logs"))
 	logmonitor.SetRemoteRunner(handlers.RunOnTarget) // 容器/pod 发现与预览跟随全局主机上下文(?host=)
+	guardPluginRoutes(lmMod, logmonitor.PluginID)
 	reg.Register(lmMod)
 
 	// 启动告警评估器（每 30s 评估一次）
@@ -832,6 +834,24 @@ func startLogRotation(path string, cur *os.File, maxBytes int64, keep int) {
 
 func logRotated(path string, idx int) string {
 	return fmt.Sprintf("%s.%d", path, idx)
+}
+
+// guardPluginRoutes 给独立注册的插件模块路由统一套上激活守卫。
+// containers 的 handler 是逐个手写 pluginGuard 的; dbmanager/logmonitor 的 65+33 条路由
+// 在注册处统一包一层, 语义与 handlers.pluginGuard 完全一致: 未激活 → 403 {"error":"插件未激活"}。
+func guardPluginRoutes(m *registry.Module, id string) {
+	for i := range m.Routes {
+		next := m.Routes[i].Handler
+		m.Routes[i].Handler = func(w http.ResponseWriter, r *http.Request) {
+			if !module.IsPluginActive(id) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				w.Write([]byte(`{"error":"插件未激活"}`))
+				return
+			}
+			next(w, r)
+		}
+	}
 }
 
 // hostExecAdapter 把 handlers 的目标机执行能力适配成 dbmanager.HostExecutor。

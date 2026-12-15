@@ -7,11 +7,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
 	"opscore/internal/cmds"
 	"opscore/internal/platform"
+
+	"github.com/shirou/gopsutil/v4/disk"
 )
 
 // CrontabEntry 表示 cron 条目
@@ -88,10 +91,10 @@ func ParseCrontabEntry(line string) (*CronEntry, error) {
 
 	// 前5个是时间字段
 	schedule := strings.Join(parts[0:5], " ")
-	
+
 	// 剩余部分可能包含命令和注释
 	rest := strings.Join(parts[5:], " ")
-	
+
 	// 查找注释部分（# 开头的部分）
 	commentIdx := strings.Index(rest, "#")
 	var command, comment string
@@ -242,6 +245,19 @@ func DisksHandler(w http.ResponseWriter, r *http.Request) {
 		remoteDisksHandler(w, hostID)
 		return
 	}
+	if runtime.GOOS == "windows" {
+		// Windows 没有 lsblk/mount/df。跑 runCapture 只会得到 "(lsblk not found)",
+		// 旧 parseDevicesFlat 会把它拆成假设备行 —— 这里改走 gopsutil 的卷枚举。
+		WriteJSON(w, map[string]any{
+			"lsblk":      "",
+			"mounts":     "",
+			"df":         "",
+			"devices":    collectWindowsDevices(),
+			"platform":   platform.DetectLocal(),
+			"permission": permLabel(),
+		})
+		return
+	}
 	lsblk := runCapture("lsblk", "-o", "NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT,MODEL")
 	mounts := runCapture("mount")
 	df := runCapture("df", "-h")
@@ -272,6 +288,23 @@ func collectDevices() []DeviceInfo {
 	// -J 失败/不支持 → 退回 -ln, parseDevicesFlat 直接消化平铺格式
 	fallback := runCapture("lsblk", "-ln", "-o", "NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT")
 	return parseDevicesFlat(fallback)
+}
+
+// collectWindowsDevices 用 gopsutil 枚举 Windows 本地卷, 给出与 lsblk 行同形的 DeviceInfo。
+func collectWindowsDevices() []DeviceInfo {
+	parts, err := disk.Partitions(false)
+	if err != nil {
+		return []DeviceInfo{}
+	}
+	out := make([]DeviceInfo, 0, len(parts))
+	for _, p := range parts {
+		d := DeviceInfo{Name: p.Device, Type: "disk", Fstype: p.Fstype, Mountpoint: p.Mountpoint}
+		if u, uerr := disk.Usage(p.Mountpoint); uerr == nil && u.Total > 0 {
+			d.Size = humanBytes(int64(u.Total))
+		}
+		out = append(out, d)
+	}
+	return out
 }
 
 // looksLikeLSBlkJSON 判定输出是 lsblk -J 的合法 JSON 而不是 usage 文本.

@@ -73,15 +73,16 @@ func TestRedisEngineMetaShape(t *testing.T) {
 	}
 }
 
-
 // TestOptionalDriverBuildIncludedMatchesFactory 钉住一条不变量:
 // "IsOptionalGoDriverBuildIncluded(t) 说包含" ⇒ "工厂真能造出 t"。
 //
 // 为什么要有这条: 这两个条件一旦不一致, 界面就会骗人 ——
-//   IsOptionalGoDriverBuildIncluded("sqlite") 曾对默认构建返回 true(lite/full 两个实现
-//   函数体一样, 都没看构建标签), 而 databaseFactories 里没有 sqlite 条目。
-//   DriverRuntimeSupportStatus 于是给出 (true, ""), /engines 与 /drivers 显示
-//   "optional + installed + 无 reason" —— 用户建连接才失败, 且失败信息指向别处。
+//
+//	IsOptionalGoDriverBuildIncluded("sqlite") 曾对默认构建返回 true(lite/full 两个实现
+//	函数体一样, 都没看构建标签), 而 databaseFactories 里没有 sqlite 条目。
+//	DriverRuntimeSupportStatus 于是给出 (true, ""), /engines 与 /drivers 显示
+//	"optional + installed + 无 reason" —— 用户建连接才失败, 且失败信息指向别处。
+//
 // 只要这条断言在, 任何"标签没带上却宣称包含"或"宣称包含却没注册工厂"都会当场变红。
 func TestOptionalDriverBuildIncludedMatchesFactory(t *testing.T) {
 	// 遍历展示名单(而不是 db 包那张未导出的表) —— 将来新增可选驱动会自动纳入这条不变量。

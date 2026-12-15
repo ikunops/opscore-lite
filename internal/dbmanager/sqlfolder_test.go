@@ -11,17 +11,17 @@ import (
 
 func TestNormalizeSQLFolderAccepts(t *testing.T) {
 	cases := map[string]string{
-		"":                    "",
-		"   ":                 "",
-		"/":                   "",
-		"ops":                 "ops",
-		"ops/k8s":             "ops/k8s",
-		"/ops/k8s/":           "ops/k8s",
-		"ops//k8s":            "ops/k8s",   // 连续斜杠折叠
-		"  ops / k8s  ":       "ops/k8s",   // 每段去空白
-		"运维/K8s 排障":          "运维/K8s 排障", // 中文与空格是正常名字
-		"ops\\k8s":            "ops/k8s",  // 反斜杠归一成 /
-		"a/b/c/d":             "a/b/c/d",
+		"":              "",
+		"   ":           "",
+		"/":             "",
+		"ops":           "ops",
+		"ops/k8s":       "ops/k8s",
+		"/ops/k8s/":     "ops/k8s",
+		"ops//k8s":      "ops/k8s",   // 连续斜杠折叠
+		"  ops / k8s  ": "ops/k8s",   // 每段去空白
+		"运维/K8s 排障":     "运维/K8s 排障", // 中文与空格是正常名字
+		"ops\\k8s":      "ops/k8s",   // 反斜杠归一成 /
+		"a/b/c/d":       "a/b/c/d",
 	}
 	for in, want := range cases {
 		got, err := normalizeSQLFolder(in)

@@ -1120,6 +1120,9 @@ func (m *Manager) runAnsible(hosts []string, inventoryID string, extraArgs ...st
 
 	args := []string{"-i", inventoryPath, "all"}
 	args = append(args, extraArgs...)
+	if _, lookErr := exec.LookPath("ansible"); lookErr != nil {
+		return nil, fmt.Errorf("ansible 未安装或不在 PATH 中: %v", lookErr)
+	}
 	cmd := exec.Command("ansible", args...)
 
 	var stdout, stderr bytes.Buffer
@@ -1127,7 +1130,8 @@ func (m *Manager) runAnsible(hosts []string, inventoryID string, extraArgs ...st
 	cmd.Stderr = &stderr
 	start := time.Now()
 
-	if runErr := cmd.Run(); runErr != nil {
+	runErr := cmd.Run()
+	if runErr != nil {
 		log.Printf("[ansible] 子进程退出码非零(可能部分失败): %v", runErr)
 	}
 	elapsed := time.Since(start)
@@ -1140,8 +1144,14 @@ func (m *Manager) runAnsible(hosts []string, inventoryID string, extraArgs ...st
 		results = parseAnsibleOutput(out, targetHosts)
 	} else {
 		errMsg := strings.TrimSpace(stderr.String())
+		if errMsg == "" && runErr != nil {
+			errMsg = runErr.Error()
+		}
 		if strings.Contains(errMsg, "ansible-core") || strings.Contains(errMsg, "not found") {
 			return nil, fmt.Errorf("ansible 未安装或不在 PATH 中")
+		}
+		if errMsg == "" {
+			errMsg = "无输出"
 		}
 		return nil, fmt.Errorf("执行失败: %s", errMsg)
 	}
@@ -1189,13 +1199,17 @@ func (m *Manager) runAnsiblePlaybook(playbookPath, inventoryID string, checkMode
 		args = append(args, "--forks", fmt.Sprintf("%d", forks))
 	}
 
+	if _, lookErr := exec.LookPath("ansible-playbook"); lookErr != nil {
+		return nil, fmt.Errorf("ansible-playbook 未安装或不在 PATH 中: %v", lookErr)
+	}
 	cmd := exec.Command("ansible-playbook", args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	start := time.Now()
 
-	if runErr := cmd.Run(); runErr != nil {
+	runErr := cmd.Run()
+	if runErr != nil {
 		log.Printf("[ansible] 子进程退出码非零(可能部分失败): %v", runErr)
 	}
 	elapsed := time.Since(start)
@@ -1208,6 +1222,9 @@ func (m *Manager) runAnsiblePlaybook(playbookPath, inventoryID string, checkMode
 		results = parseAnsibleOutput(out, targetHosts)
 	} else {
 		errMsg := strings.TrimSpace(stderr.String())
+		if errMsg == "" && runErr != nil {
+			errMsg = runErr.Error()
+		}
 		if errMsg == "" {
 			errMsg = "执行失败(无输出)"
 		}

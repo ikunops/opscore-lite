@@ -31,14 +31,14 @@ type Store struct {
 }
 
 type storedConnection struct {
-	ID            string                   `json:"id"`
-	Name          string                   `json:"name"`
+	ID            string           `json:"id"`
+	Name          string           `json:"name"`
 	Engine        EngineType       `json:"engine"`
 	Config        ConnectionConfig `json:"config"`
-	PasswordEnc   string                   `json:"passwordEnc,omitempty"`
-	PasswordPlain string                   `json:"-"` // 内存中临时持有, 不持久化
-	CreatedAt     int64                    `json:"createdAt"`
-	UpdatedAt     int64                    `json:"updatedAt"`
+	PasswordEnc   string           `json:"passwordEnc,omitempty"`
+	PasswordPlain string           `json:"-"` // 内存中临时持有, 不持久化
+	CreatedAt     int64            `json:"createdAt"`
+	UpdatedAt     int64            `json:"updatedAt"`
 }
 
 // NewStore 创建连接存储; storeFn 复用 K8s 的延迟注入模式。

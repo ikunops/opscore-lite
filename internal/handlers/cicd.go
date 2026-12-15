@@ -155,9 +155,9 @@ func cicdValidatePipeline(p *cicd.Pipeline) string {
 // 本机经 sh -c; 远程经 SSH 单会话。命令为控制面命令, 与步骤命令(用户 shell)信任级一致。
 func CicdExecDirect(hostID, command string) (string, int, error) {
 	if IsLocalTarget(hostID) {
-		sh, err := exec.LookPath("sh")
+		sh, err := findLocalSh()
 		if err != nil {
-			return "", -1, errors.New("本机未找到 sh(Windows 需 Git Bash)")
+			return "", -1, err
 		}
 		cmd := exec.Command(sh, "-c", command)
 		out, err := cmd.CombinedOutput()
@@ -190,9 +190,9 @@ func CicdExec(ctx context.Context, hostID, workspace, command string, env []cicd
 }
 
 func cicdExecLocal(ctx context.Context, workspace, command string, env []cicd.Var, onLine func(string)) (int, error) {
-	sh, err := exec.LookPath("sh")
+	sh, err := findLocalSh()
 	if err != nil {
-		return -1, errors.New("本机未找到 sh(Windows 需 Git Bash, 或将阶段目标改为远程主机)")
+		return -1, err
 	}
 	cmd := exec.CommandContext(ctx, sh, "-c", command)
 	if workspace != "" {
@@ -310,6 +310,8 @@ func cicdLocalEnv(extra []cicd.Var) []string {
 			filepath.Join(home, "go", "bin"),
 			"/usr/local/go/bin",
 		}
+		// Windows 默认 PATH 只有 Git\cmd 没有 sh; 把 Git Bash 的 usr\bin/bin 也补进子进程 PATH
+		cands = append(cands, gitBashDirs()...)
 		if vers, err := filepath.Glob(filepath.Join(home, ".nvm", "versions", "node", "*", "bin")); err == nil && len(vers) > 0 {
 			sort.Strings(vers)
 			cands = append(cands, vers[len(vers)-1])
@@ -1017,9 +1019,9 @@ func CicdOverview(w http.ResponseWriter, r *http.Request) {
 func CicdCollect(ctx context.Context, hostID, workspace, command string) ([]byte, error) {
 	_ = workspace // 引擎已在 command 内处理 cd, 此参数保留以对齐回调签名
 	if IsLocalTarget(hostID) {
-		sh, err := exec.LookPath("sh")
+		sh, err := findLocalSh()
 		if err != nil {
-			return nil, errors.New("本机未找到 sh(Windows 需 Git Bash)")
+			return nil, err
 		}
 		cmd := exec.CommandContext(ctx, sh, "-c", command)
 		var stdout, stderr bytes.Buffer
@@ -1317,7 +1319,12 @@ func CicdRepoBranches(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	branches, err := cicdEngine.RepoBranches(r.URL.Query().Get("id"))
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		writeErr(w, "缺少参数: id", http.StatusBadRequest)
+		return
+	}
+	branches, err := cicdEngine.RepoBranches(id)
 	if err != nil {
 		writeErr(w, err.Error(), http.StatusBadGateway)
 		return

@@ -298,9 +298,11 @@ func (c ConnectionConfig) ToGonaviConfig(password string) gonaviConnection.Conne
 		QueryTimeout: queryTimeout,
 		UseSSH:       c.UseSSH,
 		SSH: gonaviConnection.SSHConfig{
-			Host: c.SSH.Host,
-			Port: c.SSH.Port,
-			User: c.SSH.User,
+			Host:     c.SSH.Host,
+			Port:     c.SSH.Port,
+			User:     c.SSH.User,
+			Password: c.SSH.Password,
+			KeyPath:  c.SSH.KeyPath,
 		},
 		UseProxy: c.UseProxy,
 		Proxy: gonaviConnection.ProxyConfig{

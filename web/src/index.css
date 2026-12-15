@@ -3903,7 +3903,7 @@ body {
 .db-sync-eng { margin-left: auto; font-size: 0.6875rem; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.05em; }
 .db-sync-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .db-sync-lbl { font-size: 0.6875rem; color: var(--text-dim); }
-.db-sync-field .input, .db-sync-field button.input { width: 100%; height: 1.9rem; }
+.db-sync-field .input, .db-sync-field button.input { width: 100%; height: 1.9rem; box-sizing: border-box; font-size: 0.8125rem; line-height: 1.25; padding: 0.2rem 0.5rem; }
 .db-sync-field span.dim, .db-sync-field .dim { font-size: 0.6875rem; line-height: 1.3; }
 .db-sync-field [style*="position: relative"] { min-height: 1.9rem; display: flex; flex-direction: column; justify-content: flex-end; gap: 3px; }
 /* 数据对比: 一条差异行 + 展开后的"两侧值"对照表(基准侧=要达成的值, 目标侧=将被覆盖的值) */

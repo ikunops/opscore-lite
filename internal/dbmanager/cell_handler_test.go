@@ -42,12 +42,12 @@ func TestLengthExprPerDialect(t *testing.T) {
 
 func TestSafeDownloadName(t *testing.T) {
 	cases := map[string]string{
-		"payload":        "payload.bin",
-		"a/b":            "a_b.bin",     // 路径分隔要去掉
-		"a\\b":          "a_b.bin",
-		"a b":            "a b.bin",     // 空格保留
-		"":               "cell.bin",    // 兜底
-		"   ":            "cell.bin",
+		"payload":          "payload.bin",
+		"a/b":              "a_b.bin", // 路径分隔要去掉
+		"a\\b":             "a_b.bin",
+		"a b":              "a b.bin",  // 空格保留
+		"":                 "cell.bin", // 兜底
+		"   ":              "cell.bin",
 		"a:b*c?d\"e<f>g|h": "a_b_c_d_e_f_g_h.bin",
 	}
 	for in, want := range cases {

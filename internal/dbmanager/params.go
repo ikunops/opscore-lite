@@ -30,7 +30,7 @@ import (
 // JSON 里数字精度(19 位大整数)会被 float 吃掉, 用字符串才不丢。
 type SQLParam struct {
 	Name  string `json:"name"`
-	Type  string `json:"type"`  // string(默认) | number | bool | null | raw
+	Type  string `json:"type"` // string(默认) | number | bool | null | raw
 	Value string `json:"value"`
 }
 

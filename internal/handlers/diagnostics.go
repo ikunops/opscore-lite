@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -90,7 +91,7 @@ func NetworkDiagHandler(w http.ResponseWriter, r *http.Request) {
 		if c < 1 || c > 10 {
 			c = 4
 		}
-		cmd = exec.Command("ping", "-c", strconv.Itoa(c), "-W", "3", target)
+		cmd = exec.Command("ping", pingArgs(runtime.GOOS, c, target)...)
 	case "traceroute":
 		cmd = exec.Command("traceroute", "-n", "-m", "20", target)
 	case "port":
@@ -124,6 +125,16 @@ func NetworkDiagHandler(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, resp)
 }
 
+// pingArgs 按平台给出 ping 参数: Windows 用 -n(次数)/-w(毫秒超时),
+// Linux/macOS 用 -c(次数)/-W(秒超时)。Windows 的 ping 不认 -c, 会报
+// "Option -c requires administrative privileges" 并直接失败。
+func pingArgs(goos string, count int, target string) []string {
+	if goos == "windows" {
+		return []string{"-n", strconv.Itoa(count), "-w", "3000", target}
+	}
+	return []string{"-c", strconv.Itoa(count), "-W", "3", target}
+}
+
 func LoginAuditHandler(w http.ResponseWriter, r *http.Request) {
 	last := runCapture("last", "-F", "-n", "30")
 	lastb := ""
@@ -149,10 +160,10 @@ func UpdatesHandler(w http.ResponseWriter, r *http.Request) {
 	checkCmd, ok := platform.UpdateCheckCmd(p)
 	if !ok {
 		WriteJSON(w, map[string]any{
-			"error":      "当前发行版不支持自动更新检查",
-			"platform":   p,
+			"error":       "当前发行版不支持自动更新检查",
+			"platform":    p,
 			"pkg_manager": string(p.PkgManager),
-			"permission": "root",
+			"permission":  "root",
 		})
 		return
 	}

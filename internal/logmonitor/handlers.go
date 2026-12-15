@@ -79,6 +79,14 @@ func Module(store *Store, service *Service, archiver *Archiver, dataDir string) 
 func (h *Handlers) handleDiscoverContainers(w http.ResponseWriter, r *http.Request) {
 	list, err := DiscoverDockerContainersOn(r.URL.Query().Get("host"))
 	if err != nil {
+		// Windows 本机通常没有 docker: 这不是 500, 而是"这台主机没有可发现的容器"。
+		if strings.Contains(err.Error(), "executable file not found") {
+			writeJSON(w, http.StatusOK, map[string]interface{}{
+				"containers": []DiscoverContainer{}, "ok": true,
+				"warning": "当前主机未安装 docker，无法发现容器",
+			})
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, "发现容器失败: "+err.Error())
 		return
 	}
@@ -346,15 +354,15 @@ func (h *Handlers) handleScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Path        string `json:"path"`
-		Service     string `json:"service"`
-		Source      string `json:"source"`
-		TailOnly    bool   `json:"tailOnly"`
-		DefaultSvc  string `json:"defaultService"`
-		IndexID     string `json:"indexId"`
-		Namespace   string `json:"namespace"`
-		Cluster     string `json:"cluster"`
-		Host        string `json:"host"`
+		Path       string `json:"path"`
+		Service    string `json:"service"`
+		Source     string `json:"source"`
+		TailOnly   bool   `json:"tailOnly"`
+		DefaultSvc string `json:"defaultService"`
+		IndexID    string `json:"indexId"`
+		Namespace  string `json:"namespace"`
+		Cluster    string `json:"cluster"`
+		Host       string `json:"host"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "JSON 解析失败: "+err.Error())
@@ -625,9 +633,9 @@ func (h *Handlers) handleIlmRun(w http.ResponseWriter, r *http.Request) {
 	}
 	na, _ := h.store.ApplyIlmAll()
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"deleted":          n,
+		"deleted":           n,
 		"deletedUnassigned": na,
-		"archiveFiles":     archFiles,
+		"archiveFiles":      archFiles,
 	})
 }
 
@@ -824,7 +832,9 @@ func (h *Handlers) handleSaveAlertRule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "JSON 解析失败")
 		return
 	}
-	if rule.ID == "" { rule.ID = "ar_" + strconv.FormatInt(time.Now().UnixMilli(), 10) }
+	if rule.ID == "" {
+		rule.ID = "ar_" + strconv.FormatInt(time.Now().UnixMilli(), 10)
+	}
 	rule.UpdatedAt = time.Now().UnixMilli()
 	if err := h.store.SaveAlertRule(&rule); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -864,7 +874,9 @@ func (h *Handlers) handleSaveAlertChannel(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusBadRequest, "JSON 解析失败")
 		return
 	}
-	if ch.ID == "" { ch.ID = "ac_" + strconv.FormatInt(time.Now().UnixMilli(), 10) }
+	if ch.ID == "" {
+		ch.ID = "ac_" + strconv.FormatInt(time.Now().UnixMilli(), 10)
+	}
 	if err := h.store.SaveAlertChannel(&ch); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

@@ -22,7 +22,9 @@ import (
 // 这些都是跟 redis 自己的行为对齐才有意义的东西。造一个假 client 只能测出我自己写的假设。
 //
 // 默认跳过(本机/CI 没 redis)。要跑:
-//   OPS_TEST_REDIS=127.0.0.1:6379 go test ./internal/dbmanager/gonavi/db/ -run TestRedisBrowseKey -v
+//
+//	OPS_TEST_REDIS=127.0.0.1:6379 go test ./internal/dbmanager/gonavi/db/ -run TestRedisBrowseKey -v
+//
 // 可选 OPS_TEST_REDIS_PASSWORD。**只碰 ops:browse:* 前缀的键**, 跑完自己删干净。
 func TestRedisBrowseKeyPagination(t *testing.T) {
 	addr := os.Getenv("OPS_TEST_REDIS")

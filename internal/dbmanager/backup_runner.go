@@ -1,7 +1,7 @@
 // 备份执行器: **一个执行器, 两个数据源**(见 backup.go 顶部的设计说明)。
 //
-//   runNative()  —— 目标机上的 mysqldump / pg_dump, 输出经 gzip 落盘
-//   runBuiltin() —— 我们自己生成 DDL + INSERT, 同样经 gzip 落盘
+//	runNative()  —— 目标机上的 mysqldump / pg_dump, 输出经 gzip 落盘
+//	runBuiltin() —— 我们自己生成 DDL + INSERT, 同样经 gzip 落盘
 //
 // 两条路都收在 runBackup() 里: 探测工具 → 选路径 → 执行 → **校验产物** → 记录。
 // 调用方(HTTP handler)不关心走的哪条, 只看 BackupRecord 里的 Mode/Includes/Excludes。

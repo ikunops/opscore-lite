@@ -6,6 +6,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"os"
 	"os/exec"
 	"regexp"
 	"runtime"
@@ -25,19 +26,19 @@ import (
 type ServiceInfo struct {
 	ID          string  `json:"id"`
 	Name        string  `json:"name"`
-	Status      string  `json:"status"`     // active / inactive / running / sleep ...
-	SubStatus   string  `json:"subStatus"`  // systemd 子状态
+	Status      string  `json:"status"`    // active / inactive / running / sleep ...
+	SubStatus   string  `json:"subStatus"` // systemd 子状态
 	Description string  `json:"description"`
-	UnitFile    string  `json:"unitFile"`   // 单元文件位置
-	LogHint     string  `json:"logHint"`    // 查看日志的命令
-	IsProcess   bool    `json:"isProcess"`  // true = 进程降级列表
+	UnitFile    string  `json:"unitFile"`  // 单元文件位置
+	LogHint     string  `json:"logHint"`   // 查看日志的命令
+	IsProcess   bool    `json:"isProcess"` // true = 进程降级列表
 	PID         int32   `json:"pid,omitempty"`
 	CPUPercent  float64 `json:"cpuPercent,omitempty"`
 	MemPercent  float32 `json:"memPercent,omitempty"`
 	// 常见服务识别(按单元名/进程名,属事实来源,安全标注)
-	Recognized string   `json:"recognized,omitempty"`
-	Category   string   `json:"category,omitempty"`
-	Icon       string   `json:"icon,omitempty"`
+	Recognized string `json:"recognized,omitempty"`
+	Category   string `json:"category,omitempty"`
+	Icon       string `json:"icon,omitempty"`
 	// 日志来源
 	LogSource  string   `json:"logSource"`  // "journalctl" | "file" | "both" | ""
 	LogPaths   []string `json:"logPaths"`   // 日志文件路径列表
@@ -50,21 +51,21 @@ func ServicesList(w http.ResponseWriter, r *http.Request) {
 		if agentHub != nil {
 			if snap, ok := agentHub.GetSnapshot(hostID); ok && len(snap.Services) > 0 {
 				// agent 只回传原始数据,识别/日志命令等展示字段在 server 端对齐(深拷贝,不改动缓存快照)
-			svcs := make([]ServiceInfo, 0, len(snap.Services))
-			for _, s := range snap.Services {
-				si := ServiceInfo{
-					ID: s.ID, Name: s.Name, Status: s.Status, SubStatus: s.SubStatus,
-					Description: s.Description, UnitFile: s.UnitFile,
-					PID: s.PID, CPUPercent: s.CPUPercent, MemPercent: s.MemPercent,
+				svcs := make([]ServiceInfo, 0, len(snap.Services))
+				for _, s := range snap.Services {
+					si := ServiceInfo{
+						ID: s.ID, Name: s.Name, Status: s.Status, SubStatus: s.SubStatus,
+						Description: s.Description, UnitFile: s.UnitFile,
+						PID: s.PID, CPUPercent: s.CPUPercent, MemPercent: s.MemPercent,
+					}
+					if meta, ok := recognizeProc(s.Name); ok {
+						si.Recognized = meta.Label
+						si.Category = meta.Category
+						si.Icon = meta.Icon
+					}
+					enrichServiceLog(&si, s.Name)
+					svcs = append(svcs, si)
 				}
-				if meta, ok := recognizeProc(s.Name); ok {
-					si.Recognized = meta.Label
-					si.Category = meta.Category
-					si.Icon = meta.Icon
-				}
-				enrichServiceLog(&si, s.Name)
-				svcs = append(svcs, si)
-			}
 				WriteJSON(w, map[string]any{"os": snap.Host.Platform, "managed": true, "services": svcs})
 				return
 			}
@@ -189,13 +190,6 @@ func remoteServicesList(hostID string) ([]ServiceInfo, error) {
 			}
 		}
 
-		if p, ok := props[unit]; ok {
-			si.UnitFile = p.fp
-			if n, perr := strconv.ParseInt(strings.TrimSpace(p.pid), 10, 32); perr == nil {
-				si.PID = int32(n)
-			}
-		}
-
 		if si.SubStatus == "running" && si.PID > 0 {
 			if cpu, ok := cpuMap[si.PID]; ok {
 				si.CPUPercent = cpu
@@ -299,9 +293,14 @@ func listSystemd() []ServiceInfo {
 	if err != nil {
 		return listProcesses()
 	}
-	ufOut, _ := exec.Command("systemctl", "list-unit-files", "--type=service", "--no-legend", "--no-pager").Output()
+	// systemctl list-unit-files 实测 1.8-2.7s(要读全部 unit 文件); 直接扫标准目录只要 ~10ms,
+	// 而这里只用它的第一列(补"已安装但未加载"的停止单元)。
+	ufOut := localUnitFiles()
 	cpuMap, memMap := fetchPsStats()
-	var res []ServiceInfo
+
+	type unitRow struct{ unit, active, sub, desc string }
+	var rows []unitRow
+	var units []string
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		if line == "" {
 			continue
@@ -310,12 +309,20 @@ func listSystemd() []ServiceInfo {
 		if !ok {
 			continue
 		}
+		rows = append(rows, unitRow{unit, active, sub, desc})
+		units = append(units, unit)
+	}
+	// 一次批量 systemctl show 取 FragmentPath + MainPID(兼容 systemd 219, 它不支持 --value)。
+	// 旧实现对 205 个 unit 逐个 exec(205 次 fork), 实测 5-7s; 批量后 ~0.1s。
+	props := systemdShowProps(units)
+
+	var res []ServiceInfo
+	for _, row := range rows {
+		unit, active, sub, desc := row.unit, row.active, row.sub, row.desc
 		si := ServiceInfo{ID: unit, Name: unit, Status: active, SubStatus: sub, Description: desc}
-		// 一次 exec 取 FragmentPath + MainPID(兼容 systemd 219,它不支持 --value)
-		if out, e := exec.Command("systemctl", "show", "-p", "FragmentPath", "-p", "MainPID", unit).Output(); e == nil {
-			_, fp, pid := parseSystemdShowBlock(unit + "\n" + strings.TrimSpace(string(out)))
-			si.UnitFile = fp
-			if n, perr := strconv.ParseInt(strings.TrimSpace(pid), 10, 32); perr == nil {
+		if p, ok := props[unit]; ok {
+			si.UnitFile = p.fp
+			if n, perr := strconv.ParseInt(strings.TrimSpace(p.pid), 10, 32); perr == nil {
 				si.PID = int32(n)
 			}
 		}
@@ -349,6 +356,52 @@ func listSystemd() []ServiceInfo {
 		})
 	}
 	return res
+}
+
+// localUnitFiles 快速枚举本机已安装的 service 单元文件名(等价 list-unit-files 的第一列)。
+func localUnitFiles() string {
+	dirs := []string{"/etc/systemd/system", "/run/systemd/system", "/usr/lib/systemd/system", "/lib/systemd/system"}
+	seen := map[string]bool{}
+	var names []string
+	for _, d := range dirs {
+		entries, err := os.ReadDir(d)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			n := e.Name()
+			if e.IsDir() || !strings.HasSuffix(n, ".service") || seen[n] {
+				continue
+			}
+			seen[n] = true
+			names = append(names, n)
+		}
+	}
+	return strings.Join(names, "\n")
+}
+
+// systemdShowProps 批量取 unit 的 FragmentPath/MainPID(按 120 个一簇, 防命令行过长)。
+func systemdShowProps(units []string) map[string]struct{ fp, pid string } {
+	props := map[string]struct{ fp, pid string }{}
+	const chunk = 120
+	for i := 0; i < len(units); i += chunk {
+		end := i + chunk
+		if end > len(units) {
+			end = len(units)
+		}
+		args := append([]string{"show", "-p", "Id", "-p", "FragmentPath", "-p", "MainPID"}, units[i:end]...)
+		out, err := exec.Command("systemctl", args...).Output()
+		if err != nil {
+			continue
+		}
+		for _, block := range strings.Split(string(out), "\n\n") {
+			id, fp, pid := parseSystemdShowBlock(block)
+			if id != "" {
+				props[id] = struct{ fp, pid string }{fp: fp, pid: pid}
+			}
+		}
+	}
+	return props
 }
 
 // enrichServiceLog 为 ServiceInfo 补充日志相关字段（LogHint/LogCommand/LogSource/LogPaths）。
