@@ -43,7 +43,7 @@ func (w *wsClient) run(stop chan struct{}) {
 
 		conn, _, err := websocket.DefaultDialer.Dial(addr, nil)
 		if err != nil {
-			log.Printf("连接失败(%s), %ds后重试: %v", addr, int(backoff.Seconds()), err)
+			log.Printf("[agent] 连接失败(%s), %ds后重试: %v", addr, int(backoff.Seconds()), err)
 			select {
 			case <-stop:
 				return
@@ -60,7 +60,7 @@ func (w *wsClient) run(stop chan struct{}) {
 		reg, _ := json.Marshal(map[string]string{"type": "register", "hostID": w.hostID})
 		conn.WriteMessage(websocket.TextMessage, reg)
 
-		log.Printf("已连接到 %s (hostID: %s)", addr, w.hostID)
+		log.Printf("[agent] 已连接到 %s (hostID: %s)", addr, w.hostID)
 
 		w.pump(conn, stop)
 	}
@@ -100,7 +100,7 @@ func (w *wsClient) pump(conn *websocket.Conn, stop chan struct{}) {
 		case <-stop:
 			return
 		case <-done:
-			log.Print("连接断开, 准备重连")
+			log.Print("[agent] 连接断开, 准备重连")
 			return
 		case <-ticker.C:
 		}
@@ -114,7 +114,7 @@ func (w *wsClient) pump(conn *websocket.Conn, stop chan struct{}) {
 			})
 			conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
 			if err := conn.WriteMessage(websocket.TextMessage, msg); err != nil {
-				log.Printf("发送失败: %v", err)
+				log.Printf("[agent] 发送失败: %v", err)
 				return
 			}
 		default:
@@ -123,7 +123,7 @@ func (w *wsClient) pump(conn *websocket.Conn, stop chan struct{}) {
 			hb, _ := json.Marshal(map[string]string{"type": "ping"})
 			conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			if err := conn.WriteMessage(websocket.TextMessage, hb); err != nil {
-				log.Printf("心跳发送失败: %v", err)
+				log.Printf("[agent] 心跳发送失败: %v", err)
 				return
 			}
 			lastPing = time.Now()

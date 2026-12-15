@@ -27,6 +27,7 @@ import (
 	"sync"
 	"time"
 
+	"opscore/internal/safego"
 	"opscore/internal/store"
 )
 
@@ -558,6 +559,19 @@ func (e *Engine) Stop() {
 	e.stopOnce.Do(func() { close(e.stop) })
 }
 
+// ActiveRuns 返回当前 queued/running 的运行数 (优雅退出排水用)。
+func (e *Engine) ActiveRuns() int {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	n := 0
+	for _, r := range e.runs {
+		if r.Status == StatusQueued || r.Status == StatusRunning {
+			n++
+		}
+	}
+	return n
+}
+
 // SetMaintenance 切换维护模式: 开启后 cron/webhook/手动触发全部拒绝,
 // 在跑的运行不受影响; 用于服务重启前排水(避免产生中断孤儿)
 func (e *Engine) SetMaintenance(on bool) {
@@ -944,7 +958,7 @@ func (e *Engine) worker() {
 	for {
 		select {
 		case req := <-e.queue:
-			go e.runWithSlot(req)
+			safego.Go(func() { e.runWithSlot(req) })
 		case <-e.stop:
 			return
 		}
@@ -1441,7 +1455,7 @@ func (e *Engine) notify(run *Run) {
 	if url == "" {
 		return
 	}
-	go func() {
+	safego.Go(func() {
 		body := buildNotifyBody(run, channel)
 		target := notifyTargetURL(url, channel, secret, time.Now())
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -1461,7 +1475,7 @@ func (e *Engine) notify(run *Run) {
 			b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 			log.Printf("[cicd] 通知渠道 %s 返回 HTTP %d: %s", channel, resp.StatusCode, strings.TrimSpace(string(b)))
 		}
-	}()
+	})
 }
 
 // notifyStatusText 状态中文文案(通知消息用)

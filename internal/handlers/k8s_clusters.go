@@ -25,6 +25,7 @@ import (
 	"opscore/internal/kubernetes"
 
 	"k8s.io/client-go/tools/clientcmd"
+	"opscore/internal/safego"
 )
 
 var (
@@ -56,13 +57,13 @@ func InitK8s(mgr *kubernetes.Manager, kubeDir string, storeFn func() central.Cen
 // startK8sClusterProber 后台每 15s 探测所有集群 API Server 连通性并持久化状态,
 // 使前端轮询列表即可自动反映集群在线/离线(绿/红), 无需手动刷新。
 func startK8sClusterProber() {
-	go func() {
+	safego.Go(func() {
 		tick := time.NewTicker(15 * time.Second)
 		defer tick.Stop()
 		for range tick.C {
 			probeOnce()
 		}
-	}()
+	})
 	log.Println("[K8S-CLUSTERS] 状态探测器已启动(15s/次)")
 }
 

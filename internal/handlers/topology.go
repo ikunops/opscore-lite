@@ -19,6 +19,7 @@ import (
 
 	"opscore/internal/ansible"
 	"opscore/internal/remote"
+	"opscore/internal/safego"
 )
 
 type TopoSegment struct {
@@ -167,7 +168,7 @@ func scanSegment(cidr string, localIP string) (map[string]bool, error) {
 		}
 		wg.Add(1)
 		sem <- struct{}{}
-		go func(ipStr string) {
+		safego.Go(func() {
 			defer wg.Done()
 			defer func() { <-sem }()
 			if ansible.PingIP(ipStr, 400*time.Millisecond) == nil {
@@ -175,7 +176,7 @@ func scanSegment(cidr string, localIP string) (map[string]bool, error) {
 				online[ipStr] = true
 				mu.Unlock()
 			}
-		}(ipStr)
+		})
 	}
 	wg.Wait()
 	return online, nil
@@ -325,8 +326,8 @@ type localIfaceInfo struct {
 
 // localRouteInfo 本机路由信息
 type localRouteInfo struct {
-	CIDR string
-	GW   string
+	CIDR  string
+	GW    string
 	Iface string
 }
 

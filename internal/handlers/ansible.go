@@ -17,6 +17,7 @@ import (
 	"opscore/internal/agent"
 	"opscore/internal/ansible"
 	"opscore/internal/remote"
+	"opscore/internal/safego"
 )
 
 var ansibleMgr *ansible.Manager
@@ -75,12 +76,12 @@ func HostsStatus(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		wg.Add(1)
-		go func() {
+		safego.Go(func() {
 			defer wg.Done()
 			mu.Lock()
 			out[h.ID] = map[string]bool{"online": h.CheckOnline()}
 			mu.Unlock()
-		}()
+		})
 	}
 	wg.Wait()
 	WriteJSON(w, out)
@@ -112,14 +113,14 @@ func tryDeployAgent(hostID string) {
 		if h.ID != hostID {
 			continue
 		}
-		go func() {
+		safego.Go(func() {
 			if err := agent.TryWakeAgent(remotePool, h); err != nil {
 				agentHub.SetAlert(hostID, "Agent 部署失败: "+err.Error())
 				log.Printf("[agent] %s 部署失败: %v", hostID, err)
 			} else {
 				agentHub.ClearAlert(hostID)
 			}
-		}()
+		})
 		return
 	}
 	agentHub.SetAlert(hostID, "主机未在 Ansible 清单中配置，无法部署 Agent")
@@ -367,9 +368,9 @@ func AnsibleHostsRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		ID   string   `json:"id"`
-		IDs  []string `json:"ids"`
-		All  bool     `json:"all"`
+		ID  string   `json:"id"`
+		IDs []string `json:"ids"`
+		All bool     `json:"all"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, err.Error(), http.StatusBadRequest)
@@ -457,7 +458,9 @@ func AnsibleInventoryDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	var body struct{ ID string `json:"id"` }
+	var body struct {
+		ID string `json:"id"`
+	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, err.Error(), http.StatusBadRequest)
 		return
@@ -489,7 +492,7 @@ func AnsibleInventoryImportHosts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		InventoryID string             `json:"inventoryId"`
+		InventoryID string               `json:"inventoryId"`
 		Hosts       []*ansible.HostEntry `json:"hosts"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -527,8 +530,8 @@ func AnsibleInventoryHostAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		InventoryID string `json:"inventoryId"`
-		HostID      string `json:"hostId"`
+		InventoryID string   `json:"inventoryId"`
+		HostID      string   `json:"hostId"`
 		Groups      []string `json:"groups"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -596,10 +599,10 @@ func HostGroupsHandler(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		groups, hosts := ansibleMgr.ListHostGroups()
 		type gv struct {
-			Name     string          `json:"name"`
-			Parent   string          `json:"parent,omitempty"`
-			Children []string        `json:"children,omitempty"`
-			Members  []ansible.Host  `json:"members"`
+			Name     string         `json:"name"`
+			Parent   string         `json:"parent,omitempty"`
+			Children []string       `json:"children,omitempty"`
+			Members  []ansible.Host `json:"members"`
 		}
 		byName := map[string]*gv{}
 		for i := range groups {
@@ -713,7 +716,9 @@ func AnsiblePlaybookDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	var body struct{ ID string `json:"id"` }
+	var body struct {
+		ID string `json:"id"`
+	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, err.Error(), http.StatusBadRequest)
 		return
@@ -825,10 +830,10 @@ func serveSSE(w http.ResponseWriter, r *http.Request, run func(emit func(ansible
 	}
 
 	done := make(chan struct{})
-	go func() {
+	safego.Go(func() {
 		run(emit)
 		close(done)
-	}()
+	})
 
 	select {
 	case <-done:
@@ -921,7 +926,9 @@ func AnsibleHistoryRerun(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	var body struct{ ID string `json:"id"` }
+	var body struct {
+		ID string `json:"id"`
+	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, err.Error(), http.StatusBadRequest)
 		return

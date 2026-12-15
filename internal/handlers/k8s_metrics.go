@@ -20,6 +20,7 @@ import (
 	"opscore/internal/kubernetes"
 
 	_ "modernc.org/sqlite"
+	"opscore/internal/safego"
 )
 
 var (
@@ -60,7 +61,7 @@ func StartK8sMetricsSampler(dataDir string) {
 	}
 	db.Close()
 
-	go func() {
+	safego.Go(func() {
 		tick := time.NewTicker(15 * time.Second)
 		clean := time.NewTicker(time.Hour)
 		defer tick.Stop()
@@ -73,7 +74,7 @@ func StartK8sMetricsSampler(dataDir string) {
 				purgeOldSamples()
 			}
 		}
-	}()
+	})
 	log.Println("[K8S-METRICS] 采样器已启动(15s/次, 保留7天)")
 }
 
@@ -128,8 +129,10 @@ func purgeOldSamples() {
 // ===== 采集集合点: 谁可用用谁 =====
 
 // MetricsBundle 一次采集的产物。Source:
-//   "metrics-server"  主路径(metrics.k8s.io, 需要 metrics-server add-on; kubectl top/HPA 同源)
-//   "kubelet-summary" 兜底路径(apiserver node proxy → kubelet /stats/summary, 无需任何 add-on; 含磁盘)
+//
+//	"metrics-server"  主路径(metrics.k8s.io, 需要 metrics-server add-on; kubectl top/HPA 同源)
+//	"kubelet-summary" 兜底路径(apiserver node proxy → kubelet /stats/summary, 无需任何 add-on; 含磁盘)
+//
 // Degraded=true 表示处于兜底态 —— kubectl top 与基于资源指标的 HPA 此时不可用, 前端应提示。
 type MetricsBundle struct {
 	Nodes    []kubernetes.NodeMetric

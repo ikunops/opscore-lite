@@ -445,6 +445,17 @@ func (h *Handlers) handleTestConnection(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, map[string]any{"ok": true, "version": version})
 }
 
+// clampMaxRows 把客户端传的 maxRows 收进服务端硬上限, 防止一次查询把整表拉进内存。
+func clampMaxRows(n, hardMax int) int {
+	if n <= 0 {
+		return hardMax
+	}
+	if n > hardMax {
+		return hardMax
+	}
+	return n
+}
+
 // ===== /api/dbmanager/query =====
 // POST {id, sql, maxRows?, confirm?} -> 执行 SQL 并返回结果
 // 写操作经 ADR-003 拦截链: 风险分级 -> 生产库感知 -> 高危确认 -> 限时写解锁。
@@ -474,6 +485,7 @@ func (h *Handlers) handleQuery(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, "SQL 不能为空", http.StatusBadRequest)
 		return
 	}
+	body.MaxRows = clampMaxRows(body.MaxRows, MaxQueryRows)
 
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
@@ -995,6 +1007,7 @@ func (h *Handlers) handleExport(w http.ResponseWriter, r *http.Request) {
 	if body.MaxRows <= 0 {
 		body.MaxRows = 10000 // 默认最大行数
 	}
+	body.MaxRows = clampMaxRows(body.MaxRows, MaxQueryRows*4)
 
 	// 执行查询
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)

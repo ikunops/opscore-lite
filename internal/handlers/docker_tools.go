@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"opscore/internal/safego"
 	"regexp"
 	"strings"
 	"sync"
@@ -453,7 +454,7 @@ type pullJob struct {
 	ID        string
 	Host      string
 	Image     string
-	RT        string // 目标运行时: docker | podman | crictl | ctr("" = 自动探测)
+	RT        string   // 目标运行时: docker | podman | crictl | ctr("" = 自动探测)
 	Output    []string // 保留最近输出行
 	Done      bool
 	Err       string
@@ -508,7 +509,7 @@ func DockerPullAsyncHandler(w http.ResponseWriter, r *http.Request) {
 	pullJobs[jobID] = job
 	pullJobsMu.Unlock()
 
-	go func() {
+	safego.Go(func() {
 		var out string
 		var err error
 		if rt == "crictl" || rt == "ctr" {
@@ -551,7 +552,7 @@ func DockerPullAsyncHandler(w http.ResponseWriter, r *http.Request) {
 			InvalidateRespCache("/api/plugins/containers/images")
 			InvalidateRespCache("/api/plugins/containers/list")
 		}
-	}()
+	})
 	WriteJSON(w, map[string]any{"ok": true, "jobId": jobID})
 }
 
@@ -614,7 +615,9 @@ func pullLayerStats(lines []string) (done, total int) {
 }
 
 // pullIntoContainerd 跨运行时迁移链(全部在目标主机上执行), 每步独立提交以便前端实时显示进展:
-//   docker pull <img> → docker save <img> > /tmp/opscore-migrate-*.tar → ctr -n k8s.io images import
+//
+//	docker pull <img> → docker save <img> > /tmp/opscore-migrate-*.tar → ctr -n k8s.io images import
+//
 // 这是 containerd(K8s 托管)无原生拉取代理、或被墙情况下下载失败时的通行解法。
 func pullIntoContainerd(job *pullJob, emit func(string)) (string, error) {
 	img := job.Image

@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"opscore/internal/cicd"
+	"opscore/internal/safego"
 )
 
 var cicdEngine *cicd.Engine
@@ -376,7 +377,7 @@ func cicdExecRemote(ctx context.Context, hostID, workspace, command string, env 
 
 	stop := make(chan struct{})
 	done := make(chan struct{})
-	go func() {
+	safego.Go(func() {
 		defer close(done)
 		ticker := time.NewTicker(1500 * time.Millisecond)
 		defer ticker.Stop()
@@ -394,7 +395,7 @@ func cicdExecRemote(ctx context.Context, hostID, workspace, command string, env 
 				}
 			}
 		}
-	}()
+	})
 
 	type execResult struct {
 		out string
@@ -402,10 +403,10 @@ func cicdExecRemote(ctx context.Context, hostID, workspace, command string, env 
 		err error
 	}
 	ch := make(chan execResult, 1)
-	go func() {
+	safego.Go(func() {
 		out, rc, err := remotePool.ExecLine(rm, line)
 		ch <- execResult{out, rc, err}
-	}()
+	})
 	var res execResult
 	select {
 	case res = <-ch:

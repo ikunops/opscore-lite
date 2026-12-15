@@ -13,10 +13,10 @@ func main() {
 	hostID := flag.String("host-id", "", "本机在 OpsCore 中的主机 ID")
 	flag.Parse()
 
-	log.Printf("OpsCore Agent 启动, server=%s, hostID=%s", *server, *hostID)
+	log.Printf("[agent] OpsCore Agent 启动, server=%s, hostID=%s", *server, *hostID)
 
 	if *hostID == "" {
-		log.Fatal("--host-id 不能为空")
+		log.Fatal("[agent] --host-id 不能为空")
 	}
 
 	c := newCollector()

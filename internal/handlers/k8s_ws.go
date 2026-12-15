@@ -38,6 +38,7 @@ import (
 	"k8s.io/client-go/tools/portforward"
 	"k8s.io/client-go/tools/remotecommand"
 	"k8s.io/client-go/transport/spdy"
+	"opscore/internal/safego"
 )
 
 // rePFRange 端口映射格式: local:remote 或单个端口 (local<=65535, remote<=65535)
@@ -163,7 +164,7 @@ func k8sExecWSRun(conn *websocket.Conn, cluster, ns, pod, container, cmd string,
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	// reader goroutine: ws 文本帧 → stdin pipe
-	go func() {
+	safego.Go(func() {
 		// 延迟 1s 启动读, 给 SPDY dial 一点时间; 若 ws 已关, ReadMessage 会立即 EOF
 		time.Sleep(1 * time.Second)
 		for {
@@ -188,7 +189,7 @@ func k8sExecWSRun(conn *websocket.Conn, cluster, ns, pod, container, cmd string,
 				return
 			}
 		}
-	}()
+	})
 
 	// stream (在 stdlib 实现里 TTY 模式下 resize 不生效, 仍可工作)
 	streamErr := exec.StreamWithContext(ctx, remotecommand.StreamOptions{
@@ -278,14 +279,14 @@ func k8sLogsStreamRun(conn *websocket.Conn, cluster, ns, pod, container string, 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	// ws 关闭时 cancel: 用 close 探测
-	go func() {
+	safego.Go(func() {
 		for {
 			if _, _, err := conn.NextReader(); err != nil {
 				cancel()
 				return
 			}
 		}
-	}()
+	})
 	stream, err := cs.CoreV1().Pods(ns).GetLogs(pod, opts).Stream(ctx)
 	if err != nil {
 		_ = wsSend(conn, &mu, wsFrame{Type: "error", Message: err.Error()})
@@ -430,7 +431,7 @@ func K8sPortForwardWSHandler(w http.ResponseWriter, r *http.Request) {
 
 	// ws 断开 → 关端口; 客户端发 stop 也可
 	stop := make(chan struct{})
-	go func() {
+	safego.Go(func() {
 		for {
 			_, data, rerr := conn.ReadMessage()
 			if rerr != nil {
@@ -443,7 +444,7 @@ func K8sPortForwardWSHandler(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-	}()
+	})
 	select {
 	case <-stop:
 	case <-done:

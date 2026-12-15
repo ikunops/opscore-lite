@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"opscore/internal/remote"
+	"opscore/internal/safego"
 )
 
 // ===== 数据结构 =====
@@ -87,13 +88,13 @@ type HealthSummary struct {
 }
 
 type AppsResp struct {
-	Nginx      NginxInfo        `json:"nginx"`
-	Containers []AppContainer   `json:"containers"`
-	Sites      []AppSite        `json:"sites"`
-	Summary    HealthSummary    `json:"summary"`
-	Runtime    string           `json:"runtime"`
-	Note       string           `json:"note,omitempty"`
-	Errors     []string         `json:"errors,omitempty"`
+	Nginx      NginxInfo      `json:"nginx"`
+	Containers []AppContainer `json:"containers"`
+	Sites      []AppSite      `json:"sites"`
+	Summary    HealthSummary  `json:"summary"`
+	Runtime    string         `json:"runtime"`
+	Note       string         `json:"note,omitempty"`
+	Errors     []string       `json:"errors,omitempty"`
 }
 
 type IPCount struct {
@@ -112,14 +113,14 @@ type SeriesPoint struct {
 }
 
 type AppSiteStats struct {
-	Site      string        `json:"site"`
-	Win       string        `json:"win"`
-	Total     int           `json:"total"`
-	InWindow  int           `json:"inWindow"`
-	TopIPs    []IPCount     `json:"topIPs"`
-	Status    []StatusCount `json:"status"`
-	Series    []SeriesPoint `json:"series"`
-	Error     string        `json:"error,omitempty"`
+	Site     string        `json:"site"`
+	Win      string        `json:"win"`
+	Total    int           `json:"total"`
+	InWindow int           `json:"inWindow"`
+	TopIPs   []IPCount     `json:"topIPs"`
+	Status   []StatusCount `json:"status"`
+	Series   []SeriesPoint `json:"series"`
+	Error    string        `json:"error,omitempty"`
 }
 
 // ===== 统一执行 (本机 / 远程) =====
@@ -182,15 +183,15 @@ func collectContainers(runtime string, res map[string]remote.Result) []AppContai
 				continue
 			}
 			var j struct {
-				ID      string          `json:"ID"`
-				Names   json.RawMessage `json:"Names"` // docker: "name" / podman: ["name"]
-				Image   string          `json:"Image"`
-				State   string          `json:"State"`
-				Status  string          `json:"Status"`
-				Created json.RawMessage `json:"Created"`  // podman
+				ID        string          `json:"ID"`
+				Names     json.RawMessage `json:"Names"` // docker: "name" / podman: ["name"]
+				Image     string          `json:"Image"`
+				State     string          `json:"State"`
+				Status    string          `json:"Status"`
+				Created   json.RawMessage `json:"Created"`   // podman
 				CreatedAt json.RawMessage `json:"CreatedAt"` // docker
-				Ports   json.RawMessage `json:"Ports"` // docker: "80->80/tcp" / podman: [{"HostPort":..}]
-				Labels  json.RawMessage `json:"Labels"`
+				Ports     json.RawMessage `json:"Ports"`     // docker: "80->80/tcp" / podman: [{"HostPort":..}]
+				Labels    json.RawMessage `json:"Labels"`
 			}
 			if err := json.Unmarshal([]byte(line), &j); err != nil {
 				continue
@@ -228,10 +229,10 @@ func collectContainers(runtime string, res map[string]remote.Result) []AppContai
 		}
 		var j struct {
 			Items []struct {
-				ID     string `json:"id"`
-				PodID  string `json:"podSandboxId"`
-				Meta   struct {
-					Name   string `json:"name"`
+				ID    string `json:"id"`
+				PodID string `json:"podSandboxId"`
+				Meta  struct {
+					Name   string            `json:"name"`
 					Labels map[string]string `json:"labels"`
 				} `json:"metadata"`
 				State string `json:"state"`
@@ -246,14 +247,14 @@ func collectContainers(runtime string, res map[string]remote.Result) []AppContai
 		}
 		for _, it := range j.Items {
 			c := AppContainer{
-				ID:        shortID(it.ID),
-				Name:      it.Meta.Name,
-				Image:     it.Image.Image,
-				State:     crictlState(it.State),
-				Status:    crictlState(it.State),
-				Runtime:   "crictl",
-				CreatedAt: unixMillis(it.CreatedAt),
-				Labels:    it.Meta.Labels,
+				ID:         shortID(it.ID),
+				Name:       it.Meta.Name,
+				Image:      it.Image.Image,
+				State:      crictlState(it.State),
+				Status:     crictlState(it.State),
+				Runtime:    "crictl",
+				CreatedAt:  unixMillis(it.CreatedAt),
+				Labels:     it.Meta.Labels,
 				PodSandbox: it.PodID == "",
 			}
 			c.Health, c.HealthNote = containerHealth(c.State, 0)
@@ -314,9 +315,9 @@ func collectContainerDetail(runtime, id, hostID string) *AppContainer {
 	if runtime == "crictl" {
 		var j struct {
 			Status struct {
-				ID     string `json:"id"`
-				State  string `json:"state"`
-				Image  struct {
+				ID    string `json:"id"`
+				State string `json:"state"`
+				Image struct {
 					Image string `json:"image"`
 				} `json:"image"`
 				CreatedAt int64             `json:"createdAt"`
@@ -591,7 +592,7 @@ func probePorts(hostID string, ports []string) (int, string) {
 	type probeRes struct{ code int }
 	ch := make(chan int, len(ports))
 	for _, p := range ports {
-		go func(p string) {
+		safego.Go(func() {
 			cmds := map[string]string{"curl": fmt.Sprintf(`curl -s -o /dev/null -m 1 -w '%%{http_code}' http://127.0.0.1:%s/ 2>/dev/null`, p)}
 			res := execAppsCmds(hostID, cmds)
 			code, err := strconv.Atoi(strings.TrimSpace(res["curl"].Output))
@@ -600,7 +601,7 @@ func probePorts(hostID string, ports []string) (int, string) {
 			} else {
 				ch <- 0
 			}
-		}(p)
+		})
 	}
 	fallback := 0
 	for range ports {

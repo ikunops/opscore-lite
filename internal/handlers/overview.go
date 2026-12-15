@@ -9,6 +9,7 @@ import (
 
 	"opscore/internal/ansible"
 	"opscore/internal/metrics"
+	"opscore/internal/safego"
 )
 
 const localHostID = "_local"
@@ -124,10 +125,10 @@ func MultiOverview(w http.ResponseWriter, r *http.Request) {
 	var wg sync.WaitGroup
 	for i, h := range hosts {
 		wg.Add(1)
-		go func(idx int, hh ansible.Host) {
+		safego.Go(func() {
 			defer wg.Done()
-			remotes[idx] = remoteOverviewHost(hh, now)
-		}(i, h)
+			remotes[i] = remoteOverviewHost(h, now)
+		})
 	}
 	wg.Wait()
 	overview := append([]OverviewHost{{

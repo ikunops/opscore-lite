@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -10,11 +11,17 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
+
 	"strings"
 	"sync"
+	"syscall"
 	"time"
+
+	"github.com/shirou/gopsutil/v4/mem"
 
 	"opscore/internal/agent"
 	"opscore/internal/ansible"
@@ -24,12 +31,14 @@ import (
 	"opscore/internal/dbmanager"
 	"opscore/internal/handlers"
 	"opscore/internal/hostkey"
+	"opscore/internal/instlock"
 	"opscore/internal/kubernetes"
 	"opscore/internal/logmonitor"
 	"opscore/internal/metrics"
 	"opscore/internal/module"
 	"opscore/internal/registry"
 	"opscore/internal/remote"
+	"opscore/internal/safego"
 )
 
 const appVersion = "2.6.0"
@@ -61,7 +70,13 @@ func main() {
 		dataDir = filepath.Join(filepath.Dir(exe), "data")
 	}
 	os.MkdirAll(dataDir, 0755)
+	instLock, err := instlock.Acquire(dataDir)
+	if err != nil {
+		log.Fatalf("[main] 单实例锁: %v", err)
+	}
+	defer instLock.Release()
 	hostkey.SetDataDir(dataDir)
+	applyDefaultMemoryLimit()
 
 	distDir := *flagDist
 	if distDir == "" {
@@ -85,15 +100,15 @@ func main() {
 	if strings.HasPrefix(dbDSN, "postgres://") || strings.HasPrefix(dbDSN, "postgresql://") {
 		cs, err = central.NewPostgres(dbDSN)
 		if err != nil {
-			log.Fatalf("init postgres store: %v", err)
+			log.Fatalf("[main] init postgres store: %v", err)
 		}
-		log.Println("数据库: PostgreSQL")
+		log.Println("[main] 数据库: PostgreSQL")
 	} else {
 		cs, err = central.NewSQLite(dataDir)
 		if err != nil {
-			log.Fatalf("init sqlite store: %v", err)
+			log.Fatalf("[main] init sqlite store: %v", err)
 		}
-		log.Println("数据库: SQLite (可通过 Web UI 迁移到 PostgreSQL)")
+		log.Println("[main] 数据库: SQLite (可通过 Web UI 迁移到 PostgreSQL)")
 	}
 	defer cs.Close()
 	auth.Init(cs)
@@ -106,7 +121,7 @@ func main() {
 
 	ansibleMgr, err := ansible.NewManager(dataDir)
 	if err != nil {
-		log.Fatalf("init ansible manager: %v", err)
+		log.Fatalf("[main] init ansible manager: %v", err)
 	}
 	handlers.InitAnsible(ansibleMgr)
 	handlers.InitDiskClean(dataDir)
@@ -117,7 +132,7 @@ func main() {
 	// CI/CD 引擎: 领域层(internal/cicd)与执行通道(handlers.CicdExec)在此缝合
 	cicdEngine, err := cicd.NewEngine(dataDir)
 	if err != nil {
-		log.Fatalf("init cicd engine: %v", err)
+		log.Fatalf("[main] init cicd engine: %v", err)
 	}
 	cicdEngine.Exec = handlers.CicdExec
 	cicdEngine.ExecDirect = handlers.CicdExecDirect
@@ -157,13 +172,13 @@ func main() {
 
 	muxAgent := http.NewServeMux()
 	muxAgent.HandleFunc("/ws/agent", agentHub.ServeWS)
-	agentWS := &http.Server{Addr: agentAddr, Handler: muxAgent}
-	go func() {
-		log.Println("Agent WebSocket 服务启动 -> ws://" + agentAddr)
+	agentWS := &http.Server{Addr: agentAddr, Handler: muxAgent, ReadHeaderTimeout: 15 * time.Second}
+	safego.Go(func() {
+		log.Println("[agent] WebSocket 服务启动 -> ws://" + agentAddr)
 		if err := agentWS.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Printf("agent ws server: %v", err)
+			log.Printf("[agent] ws server: %v", err)
 		}
-	}()
+	})
 
 	reg := registry.New()
 	registerCoreModules(reg)
@@ -182,12 +197,12 @@ func main() {
 	// 日志监控模块(独立包, 使用 SQLite 元数据索引 + 分级文件存储)
 	logStore, err := logmonitor.RequireStore(filepath.Join(dataDir, "logmeta.db"))
 	if err != nil {
-		log.Fatalf("init log monitor store: %v", err)
+		log.Fatalf("[main] init log monitor store: %v", err)
 	}
 	defer logStore.Close()
 	logArchiver, err := logmonitor.NewArchiver(dataDir)
 	if err != nil {
-		log.Fatalf("init log monitor archiver: %v", err)
+		log.Fatalf("[main] init log monitor archiver: %v", err)
 	}
 	defer logArchiver.Close()
 	logSvc := logmonitor.NewService(logStore, logArchiver)
@@ -199,13 +214,13 @@ func main() {
 
 	// 启动告警评估器（每 30s 评估一次）
 	alerter := logmonitor.NewAlerter(logStore)
-	go func() {
+	safego.Go(func() {
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
 		for range ticker.C {
 			alerter.Evaluate()
 		}
-	}()
+	})
 
 	mux := http.NewServeMux()
 
@@ -314,19 +329,92 @@ func main() {
 		fileServer.ServeHTTP(w, r)
 	})
 
-	log.Println(banner)
-	log.Println("OpsCore demo 已启动 -> http://" + addr)
-	log.Println("日志文件: " + filepath.Join(dataDir, "opscore.log"))
-	handler := cors(auth.Middleware(mux))
+	log.Println("[main] " + banner)
+	log.Println("[main] OpsCore demo 已启动 -> http://" + addr)
+	log.Println("[main] 日志文件: " + filepath.Join(dataDir, "opscore.log"))
+	handler := recoverMiddleware(cors(auth.Middleware(mux)))
+
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	errCh := make(chan error, 1)
 	if *flagTLSCert != "" && *flagTLSKey != "" {
-		log.Printf("HTTPS 监听 %s (cert=%s)", addr, *flagTLSCert)
-		log.Fatal(http.ListenAndServeTLS(addr, *flagTLSCert, *flagTLSKey, handler))
+		log.Printf("[main] HTTPS 监听 %s (cert=%s)", addr, *flagTLSCert)
+		go func() { errCh <- srv.ListenAndServeTLS(*flagTLSCert, *flagTLSKey) }()
+	} else {
+		if auth.GetToken() == "" {
+			log.Printf("[安全警告] 未设置访问 Token 且未启用 TLS, 所有 API 处于无鉴权明文状态; 生产环境请 POST /api/auth/token 设置并配合 -tls-cert/-tls-key 或反向代理使用")
+		}
+		go func() { errCh <- srv.ListenAndServe() }()
+	}
+
+	// 优雅退出: SIGTERM/SIGINT → 停新任务(维护模式) → 等在跑的 CI/CD 排水 → 关 HTTP → defer 收尾。
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	select {
+	case err := <-errCh:
+		log.Fatalf("[main] HTTP 服务退出: %v", err)
+	case sig := <-sigCh:
+		log.Printf("[shutdown] 收到信号 %v, 开始优雅退出", sig)
+	}
+
+	// 1) 排水: 拒绝新的 CI/CD 运行, 等已排队的跑完 (默认最多 30s, OPSCORE_SHUTDOWN_WAIT 可调, 如 2m)
+	cicdEngine.SetMaintenance(true)
+	wait := 30 * time.Second
+	if v := strings.TrimSpace(os.Getenv("OPSCORE_SHUTDOWN_WAIT")); v != "" {
+		if d, derr := time.ParseDuration(v); derr == nil && d >= 0 {
+			wait = d
+		}
+	}
+	if n := cicdEngine.ActiveRuns(); n > 0 {
+		log.Printf("[shutdown] 等待 %d 个在跑的 CI/CD 运行结束 (最多 %s)...", n, wait)
+	}
+	deadline := time.Now().Add(wait)
+	for cicdEngine.ActiveRuns() > 0 && time.Now().Before(deadline) {
+		time.Sleep(500 * time.Millisecond)
+	}
+	if n := cicdEngine.ActiveRuns(); n > 0 {
+		log.Printf("[shutdown] 仍有 %d 个 CI/CD 运行未结束, 继续退出 (重启后会被标记 failed)", n)
+	}
+
+	// 2) 关 HTTP: 不再接新连接, 等在途请求结束 (SSE/WS 会被取消)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(shutdownCtx)
+	_ = agentWS.Shutdown(shutdownCtx)
+	log.Println("[shutdown] 已停止监听, 执行收尾...")
+}
+
+// recoverMiddleware 兜住 HTTP handler 里的 panic: 记堆栈 + 回 500, 不让整个进程退出。
+// 注意不包裹 ResponseWriter (SSE 的 http.Flusher 断言必须保持原样)。
+func recoverMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				log.Printf("[panic] %s %s: %v\n%s", r.Method, r.URL.Path, rec, debug.Stack())
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"error":"internal server error"}`))
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+// applyDefaultMemoryLimit 未显式设置 GOMEMLIMIT 时, 给 Go 运行时一个默认软上限(总内存 75%)。
+// 单进程里 dbmanager/cicd/k8s 采样共用同一个堆, 不设上限时 GC 会等到堆翻倍才动, 容易顶到系统 OOM。
+func applyDefaultMemoryLimit() {
+	if os.Getenv("GOMEMLIMIT") != "" {
 		return
 	}
-	if auth.GetToken() == "" {
-		log.Printf("[安全警告] 未设置访问 Token 且未启用 TLS, 所有 API 处于无鉴权明文状态; 生产环境请 POST /api/auth/token 设置并配合 -tls-cert/-tls-key 或反向代理使用")
+	if v, err := mem.VirtualMemory(); err == nil && v.Total > 0 {
+		lim := int64(v.Total) * 3 / 4
+		debug.SetMemoryLimit(lim)
+		log.Printf("[runtime] GOMEMLIMIT 默认 %d MiB (总内存 75%%)", lim>>20)
 	}
-	log.Fatal(http.ListenAndServe(addr, handler))
 }
 
 // resolveAgentAddr returns the WebSocket URL for remote agents to connect back.
@@ -732,14 +820,14 @@ func startLogRotation(path string, cur *os.File, maxBytes int64, keep int) {
 			log.SetOutput(os.Stderr)
 		}
 	}
-	go func() {
+	safego.Go(func() {
 		check() // 启动时先查一次: 文件已经超限就别等到下一个 tick
 		t := time.NewTicker(5 * time.Minute)
 		defer t.Stop()
 		for range t.C {
 			check()
 		}
-	}()
+	})
 }
 
 func logRotated(path string, idx int) string {
