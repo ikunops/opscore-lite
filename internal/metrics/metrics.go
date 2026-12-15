@@ -15,17 +15,35 @@ import (
 	"github.com/shirou/gopsutil/v4/net"
 )
 
+// AgentVersion 是 agent 协议/采集逻辑的版本号,服务端据此识别旧 agent 并自动推送更新。
+// v4: 新增内核层容量红线采集(线程/conntrack/文件句柄 + 每挂载点 inode)
+const AgentVersion = "v4"
+
 // Snapshot 是一个时间点的全量系统指标快照。
 // 后端用一个后台 goroutine 每 2 秒刷新一次,前端轮询读取,避免每次请求都阻塞采集。
 type Snapshot struct {
-	Timestamp int64      `json:"timestamp"`
-	Host      HostInfo   `json:"host"`
-	CPU       CPUInfo    `json:"cpu"`
-	Memory    MemoryInfo `json:"memory"`
-	Load      *load.AvgStat `json:"load,omitempty"`
-	Disks     []DiskInfo `json:"disks"`
-	Net       NetIO      `json:"net"`
-	IsDocker  bool       `json:"isDocker"`
+	Timestamp   int64         `json:"timestamp"`
+	AgentVersion string       `json:"agentVersion,omitempty"`
+	Host        HostInfo      `json:"host"`
+	CPU         CPUInfo       `json:"cpu"`
+	Memory      MemoryInfo    `json:"memory"`
+	Load        *load.AvgStat `json:"load,omitempty"`
+	Disks       []DiskInfo    `json:"disks"`
+	Net         NetIO         `json:"net"`
+	IsDocker    bool          `json:"isDocker"`
+	Services    []ServiceInfo `json:"services,omitempty"`
+	Processes   []ProcessInfo `json:"processes,omitempty"`
+	Network   NetworkDetail `json:"network,omitempty"`
+	Crontab   *CrontabInfo  `json:"crontab,omitempty"`
+	// 内核层容量红线(inode 在 Disks 里); 非 Linux 为 nil
+	Limits *LimitInfo `json:"limits,omitempty"`
+}
+
+// CrontabInfo 表示一台主机上采集到的 crontab 内容 (agent 慢周期采集)
+type CrontabInfo struct {
+	Content     string `json:"content"`
+	User        string `json:"user,omitempty"`
+	CollectedAt int64  `json:"collectedAt,omitempty"`
 }
 
 type HostInfo struct {
@@ -58,6 +76,25 @@ type DiskInfo struct {
 	Used        uint64  `json:"used"`
 	UsedPercent float64 `json:"usedPercent"`
 	Fstype      string  `json:"fstype"`
+	// inode 也是"这个挂载点的容量": 空间还剩很多但 inode 先满, 照样一个字节都写不进去
+	InodesTotal uint64  `json:"inodesTotal"`
+	InodesUsed  uint64  `json:"inodesUsed"`
+	InodesPct   float64 `json:"inodesPct"`
+}
+
+// LimitInfo 内核层的容量红线。这类资源平时都是个位数百分比, 不进 CPU/内存/磁盘任何一块面板,
+// 但撞顶的后果是"直接丢新连接 / 起不了新进程 / 写不进文件" —— 属于出事才知道的隐形资源。
+// 非 Linux 平台拿不到 /proc, 整块为 nil(前端不显示)。
+type LimitInfo struct {
+	Threads        int64   `json:"threads"`
+	ThreadsMax     int64   `json:"threadsMax"`
+	ThreadsPct     float64 `json:"threadsPct"`
+	Conntrack      int64   `json:"conntrack"`
+	ConntrackMax   int64   `json:"conntrackMax"`
+	ConntrackPct   float64 `json:"conntrackPct"`
+	FileHandles    int64   `json:"fileHandles"`
+	FileHandlesMax int64   `json:"fileHandlesMax"`
+	FileHandlesPct float64 `json:"fileHandlesPct"`
 }
 
 type NetIO struct {
@@ -72,10 +109,62 @@ type NicIO struct {
 	TxTotal uint64 `json:"txTotal"`
 }
 
+// ServiceInfo 表示一个 systemd 服务单元。
+type ServiceInfo struct {
+	ID          string  `json:"id"`
+	Name        string  `json:"name"`
+	Status      string  `json:"status"`
+	SubStatus   string  `json:"subStatus"`
+	Description string  `json:"description"`
+	PID         int32   `json:"pid,omitempty"`
+	CPUPercent  float64 `json:"cpuPercent,omitempty"`
+	MemPercent  float32 `json:"memPercent,omitempty"`
+	UnitFile    string  `json:"unitFile,omitempty"`
+	LogCommand  string  `json:"logCommand,omitempty"`
+	LogHint     string  `json:"logHint,omitempty"`
+	LogSource   string  `json:"logSource,omitempty"`
+	Recognized  string  `json:"recognized,omitempty"`
+	Category    string  `json:"category,omitempty"`
+	Icon        string  `json:"icon,omitempty"`
+}
+
+// ProcessInfo 表示一个进程。
+type ProcessInfo struct {
+	PID     int32   `json:"pid"`
+	Name    string  `json:"name"`
+	CPU     float64 `json:"cpuPercent,omitempty"`
+	Memory  float32 `json:"memPercent,omitempty"`
+	Status  string  `json:"status,omitempty"`
+}
+
+// NetworkDetail 包含接口和监听端口信息。
+type NetworkDetail struct {
+	Interfaces []NetInterface `json:"interfaces,omitempty"`
+	Listeners  []ListenInfo   `json:"listeners,omitempty"`
+}
+
+// NetInterface 表示一个网络接口。
+type NetInterface struct {
+	Name    string   `json:"name"`
+	Addrs   []string `json:"addrs,omitempty"`
+	RxBytes uint64   `json:"rxBytes"`
+	TxBytes uint64   `json:"txBytes"`
+}
+
+// ListenInfo 表示一个监听端口。
+type ListenInfo struct {
+	Protocol string `json:"protocol"`
+	Local    string `json:"local"`
+	Port     int    `json:"port"`
+	Process  string `json:"process"`
+	PID      int32  `json:"pid,omitempty"`
+}
+
 var (
-	mu      sync.RWMutex
-	current Snapshot
-	prevNet map[string]net.IOCountersStat
+	mu       sync.RWMutex
+	current  Snapshot
+	prevNet  map[string]net.IOCountersStat
+	prevTick time.Time
 )
 
 // Start 启动后台采集循环(非阻塞)。
@@ -109,6 +198,13 @@ func tick() {
 	}
 	if info, err := cpu.Info(); err == nil && len(info) > 0 {
 		s.CPU.Model = info[0].ModelName
+		// ARM(飞腾/鲲鹏等)的 /proc/cpuinfo 通常没有 model name 字段,
+		// 回退读设备树里的机型信息, 避免型号显示为空
+		if s.CPU.Model == "" {
+			if b, err := os.ReadFile("/proc/device-tree/model"); err == nil {
+				s.CPU.Model = strings.TrimRight(string(b), "\x00\n ")
+			}
+		}
 	}
 	if v, err := mem.VirtualMemory(); err == nil {
 		s.Memory = MemoryInfo{Total: v.Total, Used: v.Used, UsedPercent: round2(v.UsedPercent), Free: v.Free}
@@ -134,6 +230,9 @@ func tick() {
 				Used:        u.Used,
 				UsedPercent: round2(u.UsedPercent),
 				Fstype:      p.Fstype,
+				InodesTotal: u.InodesTotal,
+				InodesUsed:  u.InodesUsed,
+				InodesPct:   round2(u.InodesUsedPercent),
 			})
 			}
 		}
@@ -141,18 +240,24 @@ func tick() {
 
 	if counters, err := net.IOCounters(true); err == nil {
 		prev := prevNet
+		now := time.Now()
+		secs := now.Sub(prevTick).Seconds()
 		cur := map[string]net.IOCountersStat{}
 		for _, c := range counters {
 			cur[c.Name] = c
 			nic := NicIO{Name: c.Name, RxTotal: c.BytesRecv, TxTotal: c.BytesSent}
-			if p, ok := prev[c.Name]; ok {
-				nic.RxRate = subtract(c.BytesRecv, p.BytesRecv)
-				nic.TxRate = subtract(c.BytesSent, p.BytesSent)
+			if p, ok := prev[c.Name]; ok && secs > 0 {
+				nic.RxRate = uint64(float64(subtract(c.BytesRecv, p.BytesRecv)) / secs)
+				nic.TxRate = uint64(float64(subtract(c.BytesSent, p.BytesSent)) / secs)
 			}
 			s.Net.ByNic = append(s.Net.ByNic, nic)
 		}
 		prevNet = cur
+		prevTick = now
 	}
+
+	// 内核层容量红线(线程/conntrack/文件句柄); 非 Linux 返回 nil, 前端整块不显示
+	s.Limits = CollectLimits()
 
 	mu.Lock()
 	current = s
@@ -184,6 +289,7 @@ func shouldSkipDisk(p disk.PartitionStat) bool {
 	virtualRoots := []string{
 		"/proc", "/sys", "/dev", "/run", "/boot/efi",
 		"/var/lib/docker/", "/var/lib/containers/",
+		"/var/lib/kubelet/", "/var/lib/containerd/", "/run/containerd/",
 	}
 	for _, root := range virtualRoots {
 		if mp == root || strings.HasPrefix(mp, root+"/") {

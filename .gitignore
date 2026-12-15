@@ -1,15 +1,27 @@
-# 前端构建产物(由 go:embed 打包进二进制, 无需入库)
-/web/dist/
-/web/node_modules/
+# 运行期生成的敏感数据/数据库/日志, 切勿提交
+testdata/
+*.db
+*.log
+known_hosts.json
+ssh_keys.json
+opscore.log
 
-# 本地构建产物
-/opscore
-/opscore-*
-!opscore-install.sh
+# 运行期生成的数据(连接/SSH/缓存)与意外文件, 切勿提交
+data/
+*.bak
+*.bak-*
+nul
+
+# 实验性前端参考源码(未接入构建)。注: 用 /src/ 锚定根目录, 否则会误伤 web/src/ 下所有新文件
+/src/
+
+# 构建产物
+/bin/
+web/dist
+/dist/
+dist-linux/
+node_modules/
 *.exe
-opscore.exe~
-
-# 编辑器 / 系统
-.DS_Store
-*.swp
-Thumbs.db
+*.exe~
+opscore
+deploy-pkg/

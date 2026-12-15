@@ -2,7 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getJSON, postJSON } from '../api/client'
+import { fmtPct } from '../lib/format'
+import { useHost } from '../components/HostContext'
+import HostSelector from '../components/HostSelector'
 import Card from '../components/Card'
+import AppsSection from './AppsSection'
 
 interface ServiceInfo {
   id: string
@@ -38,32 +42,17 @@ interface LogResponse {
 }
 
 export default function ServicesModule() {
+  const { selected } = useHost()
   const [data, setData] = useState<{ os: string; managed: boolean; services: ServiceInfo[]; note?: string } | null>(null)
   const [busy, setBusy] = useState<string | null>(null)    // 正在操作的服务ID
   const [msg, setMsg] = useState<string>('')
   const [logTarget, setLogTarget] = useState<ServiceInfo | null>(null)  // 日志弹窗目标服务
   const [search, setSearch] = useState('')        // 搜索关键词
-  const [statusFilter, setStatusFilter] = useState<'all' | 'running' | 'exited' | 'failed'>('all')
+  const [statusFilter, setStatusFilter] = useState<'all' | 'running' | 'exited' | 'failed' | 'stopped'>('all')
   const [sortKey, setSortKey] = useState<'cpu' | 'mem' | null>(null)
   const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc')
   const [copied, setCopied] = useState(false)
-
-  const copyCmd = async (cmd: string) => {
-    try {
-      await navigator.clipboard.writeText(cmd)
-    } catch {
-      const ta = document.createElement('textarea')
-      ta.value = cmd
-      ta.style.position = 'fixed'
-      ta.style.opacity = '0'
-      document.body.appendChild(ta)
-      ta.select()
-      document.execCommand('copy')
-      document.body.removeChild(ta)
-    }
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
-  }
+  const [view, setView] = useState<'services' | 'apps'>('services')
 
   // 复制命令到剪贴板(兜底方案)
   const copyCmd = async (cmd: string) => {
@@ -113,6 +102,7 @@ export default function ServicesModule() {
       switch (statusFilter) {
         case 'running': return s.subStatus === 'running'
         case 'exited': return s.subStatus === 'exited'
+        case 'stopped': return s.subStatus === 'dead' || s.status === 'inactive'
         case 'failed': return s.status === 'failed'
         default: return true
       }
@@ -131,10 +121,10 @@ export default function ServicesModule() {
     return list
   }, [data, search, statusFilter, sortKey, sortDir])
 
-  // 每 5 秒轮询服务列表
   const load = useCallback(() => {
-    getJSON('/api/core/services').then(setData).catch(() => setMsg('加载失败'))
-  }, [])
+    const url = selected?.id ? `/api/core/services?host=${selected.id}` : '/api/core/services'
+    getJSON(url).then(setData).catch(() => setMsg('加载失败'))
+  }, [selected])
 
   useEffect(() => {
     load()
@@ -142,53 +132,117 @@ export default function ServicesModule() {
     return () => clearInterval(t)
   }, [load])
 
+  // ── 自定义纵向滑块: 只覆盖数据行区(列头以下), 不侵入列头带 ──
+  const wrapRef = useRef<HTMLDivElement | null>(null)
+  const [bar, setBar] = useState<{ show: boolean; top: number; h: number }>({ show: false, top: 0, h: 0 })
+  const syncBar = useCallback(() => {
+    const w = wrapRef.current
+    if (!w) return
+    const thead = w.querySelector('thead') as HTMLElement | null
+    const headH = thead ? thead.getBoundingClientRect().height : 0
+    const pad = 4
+    const trackH = w.clientHeight - headH - pad * 2
+    if (w.scrollHeight <= w.clientHeight + 4 || trackH < 40) {
+      setBar((b) => (b.show ? { ...b, show: false } : b))
+      return
+    }
+    const thumbH = Math.max(36, trackH * (w.clientHeight / w.scrollHeight))
+    const maxScroll = w.scrollHeight - w.clientHeight
+    const top = headH + pad + (w.scrollTop / Math.max(1, maxScroll)) * (trackH - thumbH)
+    setBar({ show: true, top, h: thumbH })
+  }, [])
+  useEffect(() => { syncBar() }) // 每次渲染后校准(数据/过滤/尺寸变化)
+  useEffect(() => {
+    const w = wrapRef.current
+    if (!w) return
+    const ro = new ResizeObserver(syncBar)
+    ro.observe(w)
+    return () => ro.disconnect()
+  }, [syncBar])
+  const barDrag = useRef<{ y: number; top: number } | null>(null)
+  const onBarDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const w = wrapRef.current
+    if (!w) return
+    barDrag.current = { y: e.clientY, top: w.scrollTop }
+    e.currentTarget.setPointerCapture(e.pointerId)
+  }
+  const onBarMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const w = wrapRef.current
+    const d = barDrag.current
+    if (!w || !d) return
+    const thead = w.querySelector('thead') as HTMLElement | null
+    const headH = thead ? thead.getBoundingClientRect().height : 0
+    const trackH = w.clientHeight - headH - 8
+    const thumbH = Math.max(36, trackH * (w.clientHeight / w.scrollHeight))
+    const maxScroll = w.scrollHeight - w.clientHeight
+    w.scrollTop = d.top + ((e.clientY - d.y) / Math.max(1, trackH - thumbH)) * maxScroll
+  }
+  const onBarUp = () => { barDrag.current = null }
+
   const act = async (id: string, action: string) => {
     setBusy(`${id}:${action}`)
     setMsg('')
-    const res = await postJSON('/api/core/services/action', { id, action })
+    const res = await postJSON('/api/core/services/action', { id, action, host: selected?.id || '' })
     setBusy(null)
     if (res.ok) {
-      setMsg(`✓ ${action} ${id} 成功`)
+      const t = (res as any).target ? ` @ ${(res as any).target}` : ''
+      const v = (res as any).verified === false ? ' (回读未确认)' : ''
+      setMsg(`✓ ${action} ${id}${t}成功${v}`)
       load()
     } else {
       setMsg(`✗ ${res.error || '操作失败'}`)
     }
   }
 
-  if (!data) return <div className="loading">加载服务中…</div>
+  if (view === 'services' && !data) return <div className="loading">加载服务中…</div>
 
-  const activeCount = data.services.filter((s) => /active|running/i.test(s.status)).length
+  const activeCount = data ? data.services.filter((s) => /active|running/i.test(s.status)).length : 0
 
   return (
     <div className="module">
       <div className="module-head">
-        <h2>服务发现 <span className="pill pill-sub">{activeCount}/{data.services.length} 活跃 · {data.os}</span></h2>
-        <div className="head-tools">
-          <div className="search-box">
-            <span className="search-ico">🔍</span>
-            <input className="ipt search-ipt" placeholder="搜索服务，如 nginx" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <div className="module-head-row"><h2>服务发现 <span className="pill pill-sub">{view === 'services' && data ? `${activeCount}/${data.services.length} 活跃 · ${data.os}` : '容器 · 站点 · 健康'}</span></h2></div>
+        <div className="module-head-row">
+          <HostSelector />
+          <div className="head-tools" style={{ marginLeft: 'auto' }}>
+            {view === 'services' && (
+              <div className="search-box">
+                <span className="search-ico"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8" /><path d="m21 21-4.35-4.35" /></svg></span>
+                <input className="ipt search-ipt" placeholder="搜索服务，如 nginx" value={search} onChange={(e) => setSearch(e.target.value)} />
+              </div>
+            )}
           </div>
         </div>
       </div>
 
+      <div className="tabs" style={{ flexWrap: 'wrap' }}>
+        <button className={`tab ${view === 'services' ? 'tab-on' : ''}`} onClick={() => setView('services')}>系统服务</button>
+        <button className={`tab ${view === 'apps' ? 'tab-on' : ''}`} onClick={() => setView('apps')}>应用与容器</button>
+      </div>
+
+      {view === 'apps' ? (
+        <AppsSection />
+      ) : (
+        <>
       {!data.managed && (
         <div className="banner">⚠ {data.note}（按钮为可视化占位，真实启停需在 Linux/systemd 环境运行）</div>
       )}
       {msg && <div className={`banner ${msg.startsWith('✗') ? 'banner-err' : 'banner-ok'}`}>{msg}</div>}
 
-      <Card title="运行中的服务 / 进程" subtitle="启停 / 重启 · 位置 / 日志">
-        <div className="table-wrap">
-          <table className="data-table svc-table">
+      <Card title="运行中的服务 / 进程" subtitle="启停 / 重启 · 位置 / 日志" className="svc-card">
+        <div className="svc-scrollbox">
+        <div className="table-wrap" ref={wrapRef} onScroll={syncBar}>
+          <table className="data-table svc-table ops-right">
             <thead>
               <tr>
                 <th>名称</th>
                 <th>
-                  <select className="sel sel-xs" value={statusFilter}
-                    onChange={(e) => setStatusFilter(e.target.value as 'all' | 'running' | 'exited' | 'failed')}>
+                  <select className="sel sel-xs" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as 'all' | 'running' | 'exited' | 'failed')}>
                     <option value="all">状态</option>
                     <option value="running">运行中</option>
                     <option value="exited">已退出</option>
                     <option value="failed">失败</option>
+                    <option value="stopped">已停止</option>
                   </select>
                 </th>
                 <th>说明</th>
@@ -202,35 +256,35 @@ export default function ServicesModule() {
             <tbody>
               {visible.map((s) => (
                 <tr key={s.id}>
-                  <td className="mono">
+                  <td className="mono" title={s.recognized ? `${s.recognized}（${s.name}）` : s.name}>
                     {s.icon && <span className="svc-icon">{s.icon}</span>}
                     {s.recognized
                       ? <><b>{s.recognized}</b><div className="dim small">{s.name}</div></>
                       : s.name}
                   </td>
-                  <td>
+                  <td title={`${s.status}${s.subStatus ? ' · ' + s.subStatus : ''}`}>
                     <span className={`badge ${/active|running/i.test(s.status) ? 'badge-ok' : 'badge-off'}`}>
                       {s.status}
                     </span>
                     {s.subStatus && <span className="dim"> · {s.subStatus}</span>}
                   </td>
-                  <td className="dim">
+                  <td className="dim" title={`${s.category ? s.category + ' · ' : ''}${s.description || ''}`}>
                     {s.recognized && s.category && <span className="tag">{s.category}</span>}
                     <span>{s.description}</span>
                   </td>
                   <td className="mono small">{fmtPct(s.cpuPercent)}</td>
                   <td className="mono small">{fmtPct(s.memPercent)}</td>
-                  <td className="mono small">{s.isProcess ? `PID ${s.pid}` : (s.unitFile || (s.pid ? `PID ${s.pid}` : '—'))}</td>
+                  <td className="mono small" title={s.isProcess ? `PID ${s.pid}` : (s.unitFile || (s.pid ? `PID ${s.pid}` : ''))}>{s.isProcess ? `PID ${s.pid}` : (s.unitFile || (s.pid ? `PID ${s.pid}` : '—'))}</td>
                   <td className="mono small dim">
                     {s.logCommand
-                      ? <><button className="btn btn-sm btn-log" onClick={() => setLogTarget(s)}>查看</button> <span style={{ marginLeft: 6, cursor: 'copy' }} title="双击复制命令" onDoubleClick={() => copyCmd(s.logCommand!)}>{s.logCommand}</span></>
+                      ? <><button className="btn-glass-soft btn-glass-soft-sm btn-log" onClick={() => setLogTarget(s)}>查看</button> <span className="svc-logcmd" style={{ marginLeft:'0.375rem', cursor: 'copy' }} title={`双击复制: ${s.logCommand}`} onDoubleClick={() => copyCmd(s.logCommand!)}>{s.logCommand}</span></>
                       : '—'}
                   </td>
-                  <td>
+                  <td className="row-ops">
                     <div className="btn-row">
-                      <button className="btn btn-sm" disabled={!data.managed || busy !== null} onClick={() => act(s.id, 'start')}>启动</button>
-                      <button className="btn btn-sm" disabled={!data.managed || busy !== null} onClick={() => act(s.id, 'stop')}>停止</button>
-                      <button className="btn btn-sm btn-accent" disabled={!data.managed || busy !== null} onClick={() => act(s.id, 'restart')}>重启</button>
+                      <button className="btn-glass-soft btn-glass-soft-sm" disabled={!data.managed || busy !== null} onClick={() => act(s.id, 'start')}>启动</button>
+                      <button className="btn-glass-soft btn-glass-soft-sm" disabled={!data.managed || busy !== null} onClick={() => act(s.id, 'stop')}>停止</button>
+                      <button className="btn-glass-soft btn-glass-soft-sm btn-glass-soft-accent" disabled={!data.managed || busy !== null} onClick={() => act(s.id, 'restart')}>重启</button>
                       {busy === `${s.id}:start` || busy === `${s.id}:stop` || busy === `${s.id}:restart` ? <span className="spinner" /> : null}
                     </div>
                   </td>
@@ -239,13 +293,25 @@ export default function ServicesModule() {
             </tbody>
           </table>
         </div>
+        {bar.show && (
+          <div
+            className="svc-vbar"
+            style={{ top: bar.top, height: bar.h }}
+            onPointerDown={onBarDown}
+            onPointerMove={onBarMove}
+            onPointerUp={onBarUp}
+            onPointerCancel={onBarUp}
+          />
+        )}
+        </div>
       </Card>
 
       {logTarget && (
         <LogModal service={logTarget} onClose={() => setLogTarget(null)} />
       )}
-
       {copied && <div className="toast-copy">已复制</div>}
+        </>
+      )}
     </div>
   )
 }
@@ -264,6 +330,9 @@ function LogModal({ service, onClose }: { service: ServiceInfo; onClose: () => v
   const logBodyRef = useRef<HTMLDivElement | null>(null)
   const followBottom = useRef(true)
   const MAX_LOG_LINES = 800
+  // 当前日志源标识(tab+文件路径): 切换源时整屏替换而非增量追加,
+  // 否则新文件的行号(1..N)会被旧的 lastNum 去重逻辑全部滤掉, 表现为"切换不生效"
+  const srcKeyRef = useRef('')
 
   const hasJournal = service.logSource === 'journalctl' || service.logSource === 'both'
   const hasFile = (service.logPaths && service.logPaths.length > 0) || service.logSource === 'file'
@@ -288,13 +357,23 @@ function LogModal({ service, onClose }: { service: ServiceInfo; onClose: () => v
       const res = (await getJSON(url)) as LogResponse
       const reversed = [...(res.lines || [])].reverse()
       reversed.forEach((l, i) => { l.num = i + 1 })
-      if (filter.trim()) {
+      const prevKey = srcKeyRef.current
+      const keyNow = tab === 'file'
+        ? `file:${filePath || (service.logPaths && service.logPaths[0]) || ''}`
+        : `journalctl:${service.name}`
+      if (filter.trim() || prevKey !== keyNow) {
+        // 源切换或过滤模式: 整屏替换
+        srcKeyRef.current = keyNow
         setLogLines(reversed)
       } else {
         setLogLines(prev => {
           const lastNum = prev.length > 0 ? prev[prev.length - 1].num : 0
           const newEntries = reversed.filter(l => l.num > lastNum)
-          return [...prev, ...newEntries]
+          const merged = [...prev, ...newEntries]
+          if (merged.length > MAX_LOG_LINES) {
+            return merged.slice(merged.length - MAX_LOG_LINES)
+          }
+          return merged
         })
       }
       setWarnings(res.warnings || [])
@@ -339,19 +418,19 @@ function LogModal({ service, onClose }: { service: ServiceInfo; onClose: () => v
             <b>{service.recognized || service.name}</b>
             <span className="dim small"> · {service.name}</span>
           </div>
-          <button className="btn btn-sm btn-ghost" onClick={onClose}>✕ 关闭</button>
+          <button className="btn-glass-soft btn-glass-soft-sm btn-ghost" onClick={onClose}>✕ 关闭</button>
         </div>
 
         <div className="log-panel-head">
           {hasJournal && hasFile ? (
             <div className="tab-row">
-              <button className={`tab ${tab === 'journalctl' ? 'tab-active' : ''}`} onClick={() => setTab('journalctl')}>📋 journalctl</button>
-              <button className={`tab ${tab === 'file' ? 'tab-active' : ''}`} onClick={() => setTab('file')}>📁 文件日志</button>
+              <button className={`tab ${tab === 'journalctl' ? 'tab-active' : ''}`} onClick={() => setTab('journalctl')}>journalctl</button>
+              <button className={`tab ${tab === 'file' ? 'tab-active' : ''}`} onClick={() => setTab('file')}>文件日志</button>
             </div>
           ) : hasJournal ? (
-            <span className="log-srclabel">📋 journalctl 日志</span>
+            <span className="log-srclabel">journalctl 日志</span>
           ) : hasFile ? (
-            <span className="log-srclabel">📁 文件日志</span>
+            <span className="log-srclabel">文件日志</span>
           ) : (
             <span className="log-srclabel">⚠ 无可识别日志来源</span>
           )}
@@ -363,7 +442,7 @@ function LogModal({ service, onClose }: { service: ServiceInfo; onClose: () => v
             )}
             <input className="ipt ipt-sm" placeholder="过滤关键词…" value={filter} onChange={(e) => setFilter(e.target.value)} />
             <label className="chk"><input type="checkbox" checked={autoRefresh} onChange={(e) => setAutoRefresh(e.target.checked)} /> 自动刷新</label>
-            <button className="btn btn-sm btn-ghost" onClick={() => { followBottom.current = true; fetchLog() }}>刷新</button>
+            <button className="btn-glass-soft btn-glass-soft-sm btn-ghost" onClick={() => { followBottom.current = true; fetchLog() }}>刷新</button>
           </div>
         </div>
 
@@ -398,9 +477,4 @@ function lineLevel(line: string): string {
   if (l.includes('warn') || l.includes('warning')) return 'lvl-warn'
   if (l.includes('info') || l.includes('notice')) return 'lvl-info'
   return 'lvl-default'
-}
-
-function fmtPct(v?: number): string {
-  if (v === undefined || v === null || v === 0) return '—'
-  return v.toFixed(2) + '%'
 }
