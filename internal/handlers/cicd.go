@@ -4,7 +4,6 @@ package handlers
 // 参数校验(白名单正则)/分发/响应封装, 与其他模块写操作安全管线一致。
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha1"
@@ -200,37 +199,21 @@ func cicdExecLocal(ctx context.Context, workspace, command string, env []cicd.Va
 		cmd.Dir = workspace
 	}
 	cmd.Env = cicdLocalEnv(env)
-	stdout, perr := cmd.StdoutPipe()
-	if perr != nil {
-		return -1, perr
-	}
-	stderr, perr := cmd.StderrPipe()
-	if perr != nil {
-		return -1, perr
-	}
-	if err := cmd.Start(); err != nil {
-		return -1, err
-	}
-	var wg sync.WaitGroup
-	scan := func(rd interface{ Read([]byte) (int, error) }) {
-		defer wg.Done()
-		sc := bufio.NewScanner(rd)
-		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-		for sc.Scan() {
-			onLine(sc.Text())
-		}
-	}
-	wg.Add(2)
-	go scan(stdout)
-	go scan(stderr)
-	// 必须先等读取 goroutine 收完再 Wait: cmd.Wait 会关闭 StdoutPipe/StderrPipe,
-	// 先 Wait 会截断尚未读完的输出(实测偶发丢整段 stdout, 上层误判为空)。
-	wg.Wait()
-	waitErr := cmd.Wait()
+	// 用 lineWriter 而不是 StdoutPipe: os/exec 会为 Writer 起拷贝 goroutine, cmd.Wait
+	// 等它们收完(不截断输出); 且 WaitDelay 到点会强制关管 —— 子进程 `&` 起的后台进程
+	// 若继承了 stdout/stderr, 管道永不 EOF 也不会把这一步永远挂住。
+	ow := &lineWriter{fn: onLine}
+	ew := &lineWriter{fn: onLine}
+	cmd.Stdout = ow
+	cmd.Stderr = ew
+	cmd.WaitDelay = 5 * time.Second
+	waitErr := cmd.Run()
+	ow.Flush()
+	ew.Flush()
 	if ctx.Err() != nil {
 		return -1, ctx.Err()
 	}
-	if waitErr == nil {
+	if waitErr == nil || errors.Is(waitErr, exec.ErrWaitDelay) {
 		return 0, nil
 	}
 	var ee *exec.ExitError
@@ -238,6 +221,45 @@ func cicdExecLocal(ctx context.Context, workspace, command string, env []cicd.Va
 		return ee.ExitCode(), nil
 	}
 	return -1, waitErr
+}
+
+// lineWriter 把 io.Writer 的字节流切成行回调给 onLine(替代 bufio.Scanner 的读端)。
+// 两个 goroutine(stdout/stderr) 可能并发 Write, 所以各持一把锁, 行内缓冲不共享。
+type lineWriter struct {
+	mu  sync.Mutex
+	buf []byte
+	fn  func(string)
+}
+
+func (w *lineWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.buf = append(w.buf, p...)
+	for {
+		i := bytes.IndexByte(w.buf, '\n')
+		if i < 0 {
+			break
+		}
+		line := strings.TrimRight(string(w.buf[:i]), "\r")
+		w.buf = w.buf[i+1:]
+		if w.fn != nil {
+			w.fn(line)
+		}
+	}
+	return len(p), nil
+}
+
+// Flush 吐出最后一行没有换行结尾的残留内容。
+func (w *lineWriter) Flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.buf) > 0 {
+		line := strings.TrimRight(string(w.buf), "\r\n")
+		w.buf = nil
+		if w.fn != nil {
+			w.fn(line)
+		}
+	}
 }
 
 // cicdLocalEnv 组装本机执行环境。

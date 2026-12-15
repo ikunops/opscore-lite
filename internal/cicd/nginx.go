@@ -419,38 +419,47 @@ func (e *Engine) NginxApply(hostID string, req *NginxApplyRequest) error {
 		file    string
 		content string
 	}
-	plans := make([]plan, 0, len(req.Edits))
-	seen := map[string]bool{}
+	// 按文件分组: 前端会把同一配置文件里改过的多个 upstream 一起提交(edits 里 file 重复),
+	// 必须依次在**同一份原文**上替换多块, 不能把同文件多块当非法请求拒掉。
+	order := make([]string, 0, len(req.Edits))
+	byFile := map[string][]NginxApplyEdit{}
 	for _, ed := range req.Edits {
 		if !strings.HasPrefix(ed.File, "/") || strings.ContainsAny(ed.File, "'\n\r") {
 			return fmt.Errorf("文件路径非法: %s", ed.File)
 		}
-		if seen[ed.File] {
-			return fmt.Errorf("同一文件不能在一次请求里改多块: %s", ed.File)
+		if _, ok := byFile[ed.File]; !ok {
+			order = append(order, ed.File)
 		}
-		name, err := upstreamBlockName(ed.New)
-		if err != nil {
-			return err
-		}
+		byFile[ed.File] = append(byFile[ed.File], ed)
+	}
+	plans := make([]plan, 0, len(order))
+	for _, f := range order {
 		// 读原文(base64 避开任何转义问题)
-		raw, rc, err := e.ExecLineOutput(hostID, "base64 < "+shq(ed.File)+" | tr -d '\n'")
+		raw, rc, err := e.ExecLineOutput(hostID, "base64 < "+shq(f)+" | tr -d '\n'")
 		if err != nil {
 			return err
 		}
 		raw = strings.TrimSpace(raw)
 		if raw == "" {
-			return fmt.Errorf("读取配置文件失败(退出码 %d, 输出为空): %s", rc, ed.File)
+			return fmt.Errorf("读取配置文件失败(退出码 %d, 输出为空): %s", rc, f)
 		}
 		cur, err := base64.StdEncoding.DecodeString(raw)
 		if err != nil {
-			return fmt.Errorf("解码配置文件失败 %s: %w", ed.File, err)
+			return fmt.Errorf("解码配置文件失败 %s: %w", f, err)
 		}
-		next, err := replaceUpstreamBlock(string(cur), name, strings.TrimRight(ed.New, "\n"))
-		if err != nil {
-			return fmt.Errorf("%s: %w", ed.File, err)
+		content := string(cur)
+		for _, ed := range byFile[f] {
+			name, err := upstreamBlockName(ed.New)
+			if err != nil {
+				return err
+			}
+			next, err := replaceUpstreamBlock(content, name, strings.TrimRight(ed.New, "\n"))
+			if err != nil {
+				return fmt.Errorf("%s: %w", f, err)
+			}
+			content = next
 		}
-		plans = append(plans, plan{file: ed.File, content: next})
-		seen[ed.File] = true
+		plans = append(plans, plan{file: f, content: content})
 	}
 
 	var b strings.Builder
