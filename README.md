@@ -107,3 +107,16 @@ sudo nginx -t && sudo systemctl reload nginx
 - 应用与容器检测需目标主机有 docker/podman/containerd 或 nginx;远程主机经 SSH 通道执行只读命令
 - 防火墙在 Windows 上为只读(写入仅预览);Linux + 特权下生效
 - Windows 挂载点为盘符(如 `C:`),下钻端点会自动归一化为 `C:\`
+
+## 许可证
+
+本项目**自有代码**采用**双许可**，二者任选其一：
+
+- **[AGPL-3.0-only](LICENSE)** —— 免费。遵守 AGPL-3.0 全部条款即可使用、修改和分发（修改后通过网络向他人提供服务时，须按第 13 条提供对应源码）。
+- **[商业授权](COMMERCIAL.md)** —— 付费。不愿承担 AGPL-3.0 义务（如闭源分发、内嵌进商业产品）时使用。
+
+第三方组成部分不在此列：GoNavi 派生代码等见 [LICENSE-THIRD-PARTY](LICENSE-THIRD-PARTY) 与 [NOTICE](NOTICE)，仍按其 Apache License 2.0 授权。
+
+商业授权联系：**308492886@qq.com**，或在本仓库开一个标题以 `commercial license` 开头的 issue。
+
+Copyright (c) 2026 ikunops。
